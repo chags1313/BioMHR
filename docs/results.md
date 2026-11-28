@@ -11,7 +11,7 @@ are represented by `NaN`. Keep quality fields alongside exported results.
 | Anatomical segment origins and participant COM | `get_segment_positions`, `get_center_of_mass` |
 | Net generalized joint moments, loads, power and work | `get_joint_moments`, `get_joint_loads`, `get_joint_power`, `get_joint_work` |
 | Ground forces and centres of pressure | `get_grf`, `get_center_of_pressure` |
-| Muscle activations, tendon forces and lengths | `get_muscle_activations`, `get_tendon_forces`, `get_musculotendon_lengths` |
+| Muscle activations, tendon forces and lengths | `get_muscle_activations`, `plot_muscle_activations`, `get_tendon_forces`, `get_musculotendon_lengths` |
 | Moment arms and reserve loads | `get_moment_arms`, `get_reserve_loads` |
 | Skin measurements | `get_body_measurements` |
 | Tracking and dynamics diagnostics | `get_quality` |
@@ -124,7 +124,7 @@ trial.render_3d(
     frame=0,
     view="left_oblique",
     background_color="#edf1f5",
-    colors={"bones": "ivory", "grf_right": "darkorange", "grf_left": "teal"},
+    colors={"bones": "ivory", "grf": "teal"},
     legend_labels={"bones": "MyoFullBody", "grf_right": "Right foot force"},
 ).show()
 ```
@@ -133,7 +133,7 @@ All three renderers accept `show_grf` and `show_floor`. GRF arrows begin at
 the centre of pressure. Their length in metres equals the force in newtons
 multiplied by `grf_scale` (default `0.001`). Pass `floor_height_m` to place
 a floor at a known world-up height, including for a kinematics-only trial.
-Standing dynamics estimates the height from the sole skin of supported feet.
+Standing dynamics estimates the height from recurring low, slow sole patches.
 You can also record a measured height with
 `dynamics_options={"floor_height_m": height}`.
 
@@ -144,12 +144,14 @@ pair in the render world. Set `floor_grid_m` to change the spacing, or
 
 Use `background_color` and `colors` to set CSS colours or RGB triples in
 `[0, 1]`. Layer keys are `skin`, `bones`, `muscles`, `muscles_active`,
-`muscles_unavailable`, `floor`, and `floor_grid`. Use `grf` for all force arrows or
-`grf_<ground label>` for individual contacts. Set `legend_labels` on
+`muscles_unavailable`, `floor`, and `floor_grid`. The `grf` color applies to
+every force arrow. Set `legend_labels` on
 `render_3d()` to rename entries. PNG and MP4 have no legend or text overlay.
 
-`trial.plot(table)` uses a light grey background. Select series with
-`names` and style them with `colors` and `legend_labels` keyed by column name.
+`trial.plot(table)` uses a light grey plotting panel, white grid lines, a
+black zero line, and uppercase labels. `background_color` controls the panel.
+Select series with `names` and style them with `colors` and `legend_labels`
+keyed by column name.
 
 ```python
 trial.plot(
@@ -158,4 +160,14 @@ trial.plot(
     colors={"r_shoulder_abduction": "teal"},
     legend_labels={"r_shoulder_abduction": "Right shoulder abduction"},
 ).show()
+```
+
+`trial.plot_muscle_activations()` returns an interactive heatmap with one row
+per muscle and time on the horizontal axis. Colour shows activation on a
+fixed zero-to-one scale. Missing estimates appear as gaps. Use `names` to
+focus on a set of columns from `get_muscle_activations()` and `colorscale`
+to change the palette.
+
+```python
+trial.plot_muscle_activations(names=selected_muscles).show()
 ```

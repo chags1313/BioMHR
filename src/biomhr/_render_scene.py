@@ -11,8 +11,6 @@ _COLORS = {
     "muscles_unavailable": "#828c99",
     "floor": "#374653",
     "grf": "#36bca3",
-    "grf_right": "#f5a34b",
-    "grf_left": "#55cde6",
 }
 _LABELS = {"skin": "Skin", "bones": "Bones", "muscles": "Muscles", "floor": "Floor"}
 _VIEWS = {
@@ -53,9 +51,6 @@ def render_colors(background_color, colors):
     }
     if background_color is not None:
         supplied["background"] = background_color
-    if "grf" in supplied:
-        supplied.setdefault("grf_right", supplied["grf"])
-        supplied.setdefault("grf_left", supplied["grf"])
     palette = {name: _color(value) for name, value in {**_COLORS, **supplied}.items()}
     if "floor_grid" not in palette:
         floor = palette["floor"]
@@ -79,10 +74,6 @@ def muscle_colors(activation, palette):
     return np.where(
         np.isfinite(activation)[..., None], rgb, palette["muscles_unavailable"]
     )
-
-
-def force_color(label, palette):
-    return palette.get(f"grf_{label}", palette["grf"])
 
 
 def force_label(label, labels):

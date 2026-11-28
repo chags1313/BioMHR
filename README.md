@@ -73,6 +73,7 @@ uses a synthetic trial and the public reference model.
 
 ```python
 trial.plot(angles, names=["r_shoulder_abduction", "r_elbow_flexion"]).show()
+trial.plot_muscle_activations().show()
 trial.render_3d(frame=0).show()
 ```
 
@@ -87,8 +88,9 @@ trial.render_video(view="left_oblique", save=True, filename="trial.mp4")
 
 The renders default to the capture-camera view and show the skin, bones, and
 muscle paths. Ground reaction force arrows appear when the trial includes
-ground wrenches. Standing dynamics estimates floor height from the fitted sole
-skin. Renders show a floor grid when a height is available. Use
+ground wrenches. Standing dynamics estimates floor height and force
+locations from the fitted sole skin. Renders show a floor grid when a height
+is available. Use
 `layers=("bones", "muscles")` to select body layers. Muscle colour tracks
 activation across the clip. Grey paths have unavailable activations.
 

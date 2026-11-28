@@ -19,7 +19,6 @@ from ._render_scene import (
     css,
     floor_bounds,
     floor_grid,
-    force_color,
     force_label,
     ground_vectors,
     muscle_colors,
@@ -66,12 +65,12 @@ def _frame(trial, frame):
 
 def _force_traces(fig, forces, frame, palette, labels, scale):
     keys, bases, tips, valid = forces
+    trace_color = css(palette["grf"])
     for k in np.flatnonzero(valid[frame]):
         base, tip = bases[frame, k], tips[frame, k]
         delta = tip - base
         length = np.linalg.norm(delta)
         cone = delta * min(0.28, 0.06 / length)
-        trace_color = css(force_color(keys[k], palette))
         name = force_label(keys[k], labels)
         group = f"grf_{keys[k]}"
         x, y, z = np.stack((base, tip - 0.6 * cone)).T

@@ -6,6 +6,7 @@ import numpy as np
 from scipy import signal, sparse
 from scipy.interpolate import CubicSpline
 
+from ._msk_ground import active_contacts, estimate_floor, sole_contacts
 from .msk import AppliedWrench, AttachedMass, MSKDynamics, MSKFit, _fk, _mujoco
 
 
@@ -61,6 +62,7 @@ class _Ground:
         )
         f = _solution(self.solver, "ground reaction").reshape(-1, 3)
         f[~active] = 0.0
+        f[:, 2] = np.maximum(f[:, 2], 0.0)
         return f
 
 
@@ -187,43 +189,6 @@ def _foot_points(mj, calibration, data):
     return np.asarray(ids), np.asarray(points)
 
 
-def _plantar_floor(fit, frames, support, transform):
-    """Estimate a level floor from the fitted skin of the supported feet."""
-    skin = fit._skin
-    if skin is None or skin.shape is None or not skin.skin_m.size:
-        return None
-    shape = skin.shape
-    names = list(shape.rig_names)
-    ankle_names = ("r_talocrural", "l_talocrural")
-    if not set(ankle_names) <= set(names):
-        return None
-    frames = frames[skin.valid[frames] & support[frames].any(axis=1)]
-    if not len(frames):
-        return None
-    frames = frames[np.linspace(0, len(frames) - 1, min(256, len(frames)), dtype=int)]
-
-    neutral = shape.vertices_m
-    ankle = shape.state_cm[[names.index(name) for name in ankle_names], :3]
-    ankle = ankle * (float(shape.body["scale"]) / 100.0)
-    across = (ankle[1] - ankle[0]) * [1, 0, 1]
-    side = (neutral - ankle.mean(axis=0)) @ across >= 0
-    bottom = np.min(neutral[:, 1])
-    heights = np.full((len(frames), 2), np.inf)
-    for foot in range(2):
-        limit = bottom + 0.72 * (ankle[foot, 1] - bottom)
-        vertices = np.flatnonzero((side == foot) & (neutral[:, 1] < limit))
-        rows = np.flatnonzero(support[frames, foot])
-        if len(vertices) < 3 or not len(rows):
-            continue
-        z = skin.skin_m[frames[rows, None], vertices] @ transform[2]
-        # Use the third-lowest point so isolated mesh noise has little influence.
-        z = np.where(np.isfinite(z), z, np.inf)
-        heights[rows, foot] = np.partition(z, 2, axis=1)[:, 2]
-    lower_sole = heights.min(axis=1)
-    finite = lower_sole[np.isfinite(lower_sole)]
-    return float(np.median(finite)) if len(finite) else None
-
-
 def _moment(model, data):
     raw = np.asarray(data.actuator_moment)
     if raw.shape == (model.nu, model.nv):
@@ -248,6 +213,7 @@ def solve(
     ground=None,
     contact_mask=None,
     floor_height_m=None,
+    contact_tolerance_m=0.02,
     cutoff_hz=6.0,
     friction=0.55,
     reserve_scale=2.0,
@@ -273,13 +239,15 @@ def solve(
     choices = [
         friction,
         reserve_scale,
+        contact_tolerance_m,
         *[x for x in (cutoff_hz, max_gap_s) if x is not None],
     ]
     if not all(np.isfinite(x) and x > 0 for x in choices) or (
         floor_height_m is not None and not np.isfinite(floor_height_m)
     ):
         raise ValueError(
-            "Friction, reserve scale and cutoff must be positive and floor height must be finite."
+            "Friction, reserve scale, cutoff and contact tolerance must be positive. "
+            "Floor height must be finite."
         )
     mj = _mujoco()
     calibration = fit._calibration
@@ -336,6 +304,7 @@ def solve(
     if ground and labels:
         raise ValueError("Use either measured or estimated ground reactions.")
     floor_source = "provided" if floor_height_m is not None else None
+    contact_source = None
     if ground:
         labels = ["right", "left"]
         foot_ids, foot_local = _foot_points(mj, calibration, data)
@@ -347,8 +316,9 @@ def solve(
         )
         if support.shape != (n, 2):
             raise ValueError("contact_mask is frame × [right, left].")
-        if floor_height_m is None:
-            floor_height_m = _plantar_floor(fit, frames, support, transform)
+        sole = sole_contacts(fit._skin, frames, transform)
+        if floor_height_m is None and sole is not None:
+            floor_height_m = estimate_floor(sole, frames, fit.time_s, support)
             if floor_height_m is not None:
                 floor_source = "skin_soles"
         if floor_height_m is None:
@@ -358,7 +328,19 @@ def solve(
             )
             floor_height_m = float(targets.min())
             floor_source = "model_contact_points"
-        support = np.repeat(support, 4, axis=1)
+        if sole is None:
+            support = np.repeat(support, 4, axis=1)
+            contact_source = "model_contact_points"
+        else:
+            support = active_contacts(
+                sole,
+                support,
+                floor_height_m,
+                contact_tolerance_m,
+                infer_support=contact_mask is None,
+            ).reshape(n, len(foot_ids))
+            sole = sole.reshape(n, len(foot_ids), 3)
+            contact_source = "skin_soles"
     muscle = np.flatnonzero(
         (model.actuator_gaintype == int(mj.mjtGain.mjGAIN_MUSCLE))
         & (model.actuator_biastype == int(mj.mjtBias.mjBIAS_MUSCLE))
@@ -423,13 +405,16 @@ def solve(
                 grf[i, k] += force[i]
                 weighted_cop[k] += force[i, 2] * point[i]
         if ground:
-            location = data.xpos[foot_ids] + np.einsum(
-                "bij,bj->bi", data.xmat[foot_ids].reshape(-1, 3, 3), foot_local
-            )
+            if sole is None:
+                location = data.xpos[foot_ids] + np.einsum(
+                    "bij,bj->bi", data.xmat[foot_ids].reshape(-1, 3, 3), foot_local
+                )
+            else:
+                location = np.where(support[i, :, None], sole[i], 0.0)
             location[:, 2] = floor_height_m
-            A = np.empty((model.nv, 3 * len(foot_ids)))
-            for k, (body, point) in enumerate(zip(foot_ids, location)):
-                mj.mj_jac(model, data, jac, None, point, int(body))
+            A = np.zeros((model.nv, 3 * len(foot_ids)))
+            for k in np.flatnonzero(support[i]):
+                mj.mj_jac(model, data, jac, None, location[k], int(foot_ids[k]))
                 A[:, k * 3 : k * 3 + 3] = jac.T
             force = contact.solve(A[:6], demand[:6], support[i])
             demand -= A @ force.ravel()
@@ -490,6 +475,7 @@ def solve(
         else ("measured" if labels else "none"),
         "floor_height_m": floor_height_m,
         "floor_height_source": floor_source,
+        "ground_contact_source": contact_source,
         "velocity_cutoff_hz": cutoff_hz,
         "wrist_frames_outside_template_range": fit.quality.get(
             "wrist_frames_outside_template_range", {}
@@ -504,6 +490,10 @@ def solve(
         "root_residual_frame": "MuJoCo Z-up force and root-local generalized moment",
         "world_output_frame": "input rig world axes",
     }
+    if ground:
+        quality["frames_without_estimated_contact"] = int(
+            np.count_nonzero(~support[frames].any(axis=1))
+        )
     return MSKDynamics(
         fit.time_s,
         valid,

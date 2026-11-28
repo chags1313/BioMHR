@@ -1,9 +1,13 @@
 """Plotly figures with notebook and HTML configuration scoped to each figure."""
 
+import numpy as np
 import plotly.graph_objects as go
 import plotly.io as pio
 
 from ._render_scene import _color, css
+
+
+PANEL_COLOR = "#ebedf0"
 
 
 class Figure(go.Figure):
@@ -36,11 +40,22 @@ class Figure(go.Figure):
         )
 
 
+def _columns(signals, names):
+    if names is None:
+        return signals
+    return signals.loc[:, [names] if isinstance(names, str) else list(names)]
+
+
 def plot(
-    signals, *, names=None, background_color="#f2f4f7", colors=None, legend_labels=None
+    signals,
+    *,
+    names=None,
+    background_color=PANEL_COLOR,
+    colors=None,
+    legend_labels=None,
 ):
     """Draw the requested table columns with per-series colors and labels."""
-    view = signals if names is None else signals.loc[:, list(names)]
+    view = _columns(signals, names)
     labels = legend_labels or {}
     palette = colors or {}
     background = css(_color(background_color))
@@ -57,23 +72,73 @@ def plot(
         figure.add_scatter(
             x=view.index,
             y=view[name],
-            name=labels.get(name, str(name)),
+            name=str(labels.get(name, name)).upper(),
             mode="lines",
             line=line,
             connectgaps=False,
         )
     figure.update_layout(
         template="plotly_white",
-        paper_bgcolor=background,
+        paper_bgcolor="#ffffff",
         plot_bgcolor=background,
         font={"family": "Arial, sans-serif", "color": "#233142"},
         margin={"l": 64, "r": 28, "t": 28, "b": 64},
         showlegend=True,
         legend={"orientation": "h", "x": 0, "y": 1.04, "yanchor": "bottom"},
         hovermode="x unified",
-        xaxis_title="Time (s)",
-        yaxis_title=units or "Value",
+        xaxis_title="TIME (S)",
+        yaxis_title=str(units or "VALUE").upper(),
     )
-    figure.update_xaxes(gridcolor="#dce2e9", zeroline=False)
-    figure.update_yaxes(gridcolor="#dce2e9", zerolinecolor="#a6b3c2")
+    figure.update_xaxes(gridcolor="#ffffff", zeroline=False)
+    figure.update_yaxes(gridcolor="#ffffff", zeroline=True, zerolinecolor="#000000")
+    return figure
+
+
+def muscle_heatmap(activations, *, names=None, colorscale="Viridis", height=None):
+    """Show one activation row per muscle on a shared zero-to-one scale."""
+    view = _columns(activations, names)
+    if not len(view.columns):
+        raise ValueError("Select at least one muscle.")
+    count = len(view.columns)
+    if height is None:
+        height = min(880, max(340, 120 + 23 * count))
+    labels = [str(name).upper() for name in view.columns]
+    tick_step = max(1, int(np.ceil(count / max(1, (height - 105) // 22))))
+    figure = Figure()
+    figure.add_heatmap(
+        x=view.index,
+        y=labels,
+        z=view.to_numpy(dtype=np.float32).T,
+        zmin=0.0,
+        zmax=1.0,
+        colorscale=colorscale,
+        colorbar={"title": {"text": "ACTIVATION"}, "tickvals": [0, 0.25, 0.5, 0.75, 1]},
+        hovertemplate="%{y}<br>TIME %{x:.3f} s<br>ACTIVATION %{z:.3f}<extra></extra>",
+        hoverongaps=False,
+        connectgaps=False,
+        zsmooth=False,
+    )
+    figure.update_layout(
+        template="plotly_white",
+        paper_bgcolor="#ffffff",
+        plot_bgcolor=css(_color(PANEL_COLOR)),
+        font={"family": "Arial, sans-serif", "color": "#233142"},
+        margin={"l": 68, "r": 24, "t": 20, "b": 56},
+        height=height,
+        xaxis_title="TIME (S)",
+        yaxis_title="MUSCLE",
+        autosize=True,
+    )
+    figure.update_xaxes(showgrid=False, zeroline=False)
+    figure.update_yaxes(
+        type="category",
+        categoryorder="array",
+        categoryarray=labels,
+        autorange="reversed",
+        tickmode="array",
+        tickvals=labels[::tick_step],
+        automargin=True,
+        showgrid=False,
+        zeroline=False,
+    )
     return figure

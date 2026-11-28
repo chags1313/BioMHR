@@ -170,6 +170,7 @@ def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
     np.testing.assert_allclose(y, 67.0 * 9.80665, rtol=0.01)
     quality = trial.dynamics.quality
     assert quality["floor_height_source"] == "skin_soles"
+    assert quality["ground_contact_source"] == "skin_soles"
     floor = quality["floor_height_m"]
     assert floor == pytest.approx(trial.skin.skin_m[:, :, 1].min(), abs=1e-3)
     transform = np.asarray(trial.skeleton.quality["input_to_z_up"])
@@ -188,19 +189,49 @@ def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
 
 
 def test_floor_uses_supported_soles(trial):
-    from biomhr._msk_dynamics import _plantar_floor
+    from biomhr._msk_ground import estimate_floor, sole_contacts
 
     skin = trial.skin
     points = skin.skin_m.copy()
     left = skin.shape.vertices_m[:, 0] > 0
     points[:, left, 1] += 0.07
     points[0, :, 1] -= 0.25
-    fit = replace(trial.skeleton, _skin=replace(skin, skin_m=points))
+    points[3:5, :, 1] += 0.12
     frames = np.arange(len(trial.time_s))
     support = np.broadcast_to([False, True], (len(frames), 2))
     transform = np.asarray(trial.skeleton.quality["input_to_z_up"])
-    height = _plantar_floor(fit, frames, support, transform)
-    assert height == pytest.approx(points[1:, left, 1].min(), abs=1e-3)
+    contacts = sole_contacts(replace(skin, skin_m=points), frames, transform)
+    height = estimate_floor(contacts, frames, skin.time_s, support)
+    assert height == pytest.approx(points[-1, left, 1].min(), abs=1e-3)
+
+
+def test_estimated_forces_follow_the_current_footprint(trial):
+    from scipy.spatial import ConvexHull
+
+    from biomhr._msk_ground import sole_contacts
+
+    skin = trial.skin
+    neutral = skin.shape.vertices_m
+    right = (neutral[:, 0] < 0) & (neutral[:, 1] < 0.065)
+    left = (neutral[:, 0] > 0) & (neutral[:, 1] < 0.065)
+    points = skin.skin_m.copy()
+    points[:, left, 0] += 0.10
+    points[4:, right, 1] += 0.08
+    points[6:, right, 1] -= 0.16
+    skin = replace(skin, skin_m=points)
+    skeleton = replace(trial.skeleton, _skin=skin)
+    result = bio.muscles_from_skel(skeleton, ground="standing", recruitment=False)
+
+    np.testing.assert_array_equal(result.ground_force_n[4:, 0], 0.0)
+    assert np.isnan(result.ground_cop_m[4:, 0]).all()
+    transform = np.asarray(skeleton.quality["input_to_z_up"])
+    frames = np.arange(len(trial.time_s))
+    contact_xy = sole_contacts(skin, frames, transform)[-1, 1, :, :2]
+    hull = ConvexHull(contact_xy)
+    cop = result.ground_cop_m[4:, 1] @ transform.T
+    assert np.isfinite(cop).all()
+    assert (cop[:, :2] @ hull.equations[:, :2].T + hull.equations[:, 2] < 1e-8).all()
+    np.testing.assert_allclose(cop[:, 2], result.quality["floor_height_m"])
 
 
 def test_notebook_displays(trial, tmp_path):
@@ -255,6 +286,10 @@ def test_notebook_displays(trial, tmp_path):
     ) @ transform.T
     tips = [[obj.x[0], obj.y[0], obj.z[0]] for obj in fig.data if obj.type == "cone"]
     np.testing.assert_allclose(tips, expected_tips)
+    arrows = [obj for obj in fig.data if obj.name and obj.name.startswith("GRF")]
+    assert len({obj.line.color for obj in arrows}) == 1
+    tails = [[obj.x[0], obj.y[0], obj.z[0]] for obj in arrows]
+    np.testing.assert_allclose(tails, trial.dynamics.ground_cop_m[0] @ transform.T)
     if not os.environ.get("MUJOCO_GL"):
         pytest.skip("Set MUJOCO_GL to enable offscreen image and video tests.")
     pytest.importorskip("IPython")
@@ -282,7 +317,13 @@ def test_signal_plot_styling(trial, monkeypatch):
 
     name = "r_shoulder_abduction"
     default = trial.plot(trial.get_joint_angles(), names=[name])
-    assert default.layout.plot_bgcolor == "rgb(242,244,247)"
+    assert default.layout.plot_bgcolor == "rgb(235,237,240)"
+    assert default.layout.paper_bgcolor == "#ffffff"
+    assert default.layout.xaxis.gridcolor == "#ffffff"
+    assert default.layout.yaxis.gridcolor == "#ffffff"
+    assert default.layout.yaxis.zerolinecolor == "#000000"
+    assert default.layout.xaxis.title.text == "TIME (S)"
+    assert default.layout.yaxis.title.text == "DEG"
     fig = trial.plot(
         trial.get_joint_angles(),
         names=[name],
@@ -293,9 +334,30 @@ def test_signal_plot_styling(trial, monkeypatch):
     assert fig.layout.plot_bgcolor == "rgb(232,235,240)"
     assert fig.layout.showlegend
     assert fig.data[0].line.color == "rgb(0,128,128)"
-    assert fig.data[0].name == "Right abduction"
+    assert fig.data[0].name == "RIGHT ABDUCTION"
     monkeypatch.setattr(pio, "show", lambda fig, **kwargs: kwargs.get("config"))
     assert fig.show()["displaylogo"] is False
+
+
+def test_muscle_activation_heatmap(trial):
+    pytest.importorskip("plotly")
+    activations = trial.get_muscle_activations()
+    names = list(activations.columns[5:8])
+    valid = trial.dynamics.valid.copy()
+    valid[3] = False
+    masked = replace(trial, dynamics=replace(trial.dynamics, valid=valid))
+    plot = masked.plot_muscle_activations(names=names, height=480)
+    heatmap = plot.data[0]
+    assert heatmap.type == "heatmap" and heatmap.zmin == 0 and heatmap.zmax == 1
+    assert list(heatmap.y) == [name.upper() for name in names]
+    np.testing.assert_array_equal(heatmap.x, trial.time_s)
+    np.testing.assert_allclose(
+        heatmap.z, masked.get_muscle_activations()[names].to_numpy().T, atol=1e-7
+    )
+    assert np.isnan(heatmap.z[:, 3]).all() and not heatmap.hoverongaps
+    assert plot.layout.yaxis.autorange == "reversed" and plot.layout.height == 480
+    assert '"displaylogo": false' in plot.to_html(include_plotlyjs=False)
+    assert trial.plot_muscle_activations().data[0].z.shape == activations.T.shape
 
 
 def test_camera_presets_follow_the_capture_frame(trial):

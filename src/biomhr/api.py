@@ -509,7 +509,7 @@ class MSKTrial:
         signals,
         *,
         names=None,
-        background_color="#f2f4f7",
+        background_color="#ebedf0",
         colors=None,
         legend_labels=None,
     ):
@@ -522,6 +522,17 @@ class MSKTrial:
             background_color=background_color,
             colors=colors,
             legend_labels=legend_labels,
+        )
+
+    def plot_muscle_activations(self, *, names=None, colorscale="Viridis", height=None):
+        """Plot muscle activation over time, with optional column selection."""
+        from ._plotly import muscle_heatmap
+
+        return muscle_heatmap(
+            self.get_muscle_activations(),
+            names=names,
+            colorscale=colorscale,
+            height=height,
         )
 
     def save(self, folder):

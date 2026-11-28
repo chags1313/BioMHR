@@ -24,7 +24,6 @@ from ._render_scene import (
     camera_angles,
     floor_bounds,
     floor_grid,
-    force_color,
     ground_vectors,
     muscle_colors,
     render_colors,
@@ -150,14 +149,14 @@ def _draw_muscles(mj, scene, segments, owners, activation, minimum, palette):
 
 
 def _draw_grf(mj, scene, forces, frame, palette):
-    labels, bases, tips, valid = forces
+    _, bases, tips, valid = forces
     arrow = mj.mjtGeom.mjGEOM_ARROW
+    color = np.r_[palette["grf"], 1.0].astype(np.float32)
     for k in np.flatnonzero(valid[frame]):
         if scene.ngeom >= scene.maxgeom:
             raise RuntimeError("Ground reaction vectors exceed MuJoCo render capacity.")
         geom = scene.geoms[scene.ngeom]
         scene.ngeom += 1
-        color = np.r_[force_color(labels[k], palette), 1.0].astype(np.float32)
         mj.mjv_initGeom(geom, arrow, np.zeros(3), np.zeros(3), np.eye(3).ravel(), color)
         width = min(0.012, np.linalg.norm(tips[frame, k] - bases[frame, k]) * 0.12)
         mj.mjv_connector(geom, arrow, width, bases[frame, k], tips[frame, k])
