@@ -1,0 +1,276 @@
+{
+  "source": "Anatomical landmark placements on the public neutral MHR v1.0.1 rig and LOD 1 skin",
+  "reference": "https://github.com/facebookresearch/MHR/releases/tag/v1.0.1",
+  "markers": {
+    "C7": {
+      "face": 12052,
+      "barycentric": [
+        1.02639e-05,
+        0.0828908927,
+        0.9170988433
+      ],
+      "segment": "torso"
+    },
+    "CLAV": {
+      "face": 11368,
+      "barycentric": [
+        0.0295755763,
+        0.9704006853,
+        2.37384e-05
+      ],
+      "segment": "torso"
+    },
+    "LANK": {
+      "face": 24559,
+      "barycentric": [
+        0.1427537228,
+        0.3108805714,
+        0.5463657057
+      ],
+      "segment": "tibia_l"
+    },
+    "LASI": {
+      "face": 15106,
+      "barycentric": [
+        0.5568796195,
+        0.2140910483,
+        0.2290293322
+      ],
+      "segment": "pelvis"
+    },
+    "LBHD": {
+      "face": 4833,
+      "barycentric": [
+        0.0358125933,
+        0.7866388954,
+        0.1775485113
+      ],
+      "segment": "head"
+    },
+    "LELB": {
+      "face": 16723,
+      "barycentric": [
+        0.6572065216,
+        0.1473523467,
+        0.1954411317
+      ],
+      "segment": "humerus_l"
+    },
+    "LFHD": {
+      "face": 3404,
+      "barycentric": [
+        0.4036992323,
+        0.1653088362,
+        0.4309919315
+      ],
+      "segment": "head"
+    },
+    "LFIN": {
+      "face": 20687,
+      "barycentric": [
+        0.249451212,
+        0.569413077,
+        0.181135711
+      ],
+      "segment": "hand_l"
+    },
+    "LHEE": {
+      "face": 24657,
+      "barycentric": [
+        0.3466828772,
+        0.4184083012,
+        0.2349088216
+      ],
+      "segment": "calcn_l"
+    },
+    "LKNE": {
+      "face": 23095,
+      "barycentric": [
+        0.8027612004,
+        0.1481163035,
+        0.0491224961
+      ],
+      "segment": "femur_l"
+    },
+    "LPSI": {
+      "face": 14988,
+      "barycentric": [
+        0.4085817296,
+        0.531752998,
+        0.0596652724
+      ],
+      "segment": "pelvis"
+    },
+    "LSHO": {
+      "face": 12365,
+      "barycentric": [
+        0.5787289678,
+        0.0531299306,
+        0.3681411016
+      ],
+      "segment": "humerus_l"
+    },
+    "LTOE": {
+      "face": 25990,
+      "barycentric": [
+        0.2350982024,
+        0.3488941355,
+        0.4160076621
+      ],
+      "segment": "toes_l"
+    },
+    "LWRA": {
+      "face": 17801,
+      "barycentric": [
+        0.1081130563,
+        0.2936656346,
+        0.5982213091
+      ],
+      "segment": "radius_l"
+    },
+    "LWRB": {
+      "face": 17594,
+      "barycentric": [
+        0.2507575824,
+        0.145438546,
+        0.6038038716
+      ],
+      "segment": "radius_l"
+    },
+    "RANK": {
+      "face": 34881,
+      "barycentric": [
+        0.3108795401,
+        0.1427521475,
+        0.5463683124
+      ],
+      "segment": "tibia_r"
+    },
+    "RASI": {
+      "face": 15376,
+      "barycentric": [
+        0.2290319048,
+        0.2140841334,
+        0.5568839618
+      ],
+      "segment": "pelvis"
+    },
+    "RBHD": {
+      "face": 10388,
+      "barycentric": [
+        0.0358125618,
+        0.1775487501,
+        0.7866386881
+      ],
+      "segment": "head"
+    },
+    "RELB": {
+      "face": 27061,
+      "barycentric": [
+        0.1473617534,
+        0.65721639,
+        0.1954218566
+      ],
+      "segment": "humerus_r"
+    },
+    "RFHD": {
+      "face": 8960,
+      "barycentric": [
+        0.4309919315,
+        0.1653088362,
+        0.4036992323
+      ],
+      "segment": "head"
+    },
+    "RFIN": {
+      "face": 30012,
+      "barycentric": [
+        0.2489290168,
+        0.1819768005,
+        0.5690941827
+      ],
+      "segment": "hand_r"
+    },
+    "RHEE": {
+      "face": 35097,
+      "barycentric": [
+        0.4183955432,
+        0.3466832677,
+        0.2349211891
+      ],
+      "segment": "calcn_r"
+    },
+    "RKNE": {
+      "face": 33463,
+      "barycentric": [
+        0.1481175415,
+        0.8027635845,
+        0.0491188741
+      ],
+      "segment": "femur_r"
+    },
+    "RPSI": {
+      "face": 15172,
+      "barycentric": [
+        0.0596658536,
+        0.5317550452,
+        0.4085791012
+      ],
+      "segment": "pelvis"
+    },
+    "RSHO": {
+      "face": 12743,
+      "barycentric": [
+        0.0531261238,
+        0.5787266982,
+        0.368147178
+      ],
+      "segment": "humerus_r"
+    },
+    "RTOE": {
+      "face": 36428,
+      "barycentric": [
+        0.4160075735,
+        0.3488969054,
+        0.2350955211
+      ],
+      "segment": "toes_r"
+    },
+    "RWRA": {
+      "face": 28226,
+      "barycentric": [
+        0.1081857653,
+        0.5982483392,
+        0.2935658955
+      ],
+      "segment": "radius_r"
+    },
+    "RWRB": {
+      "face": 28020,
+      "barycentric": [
+        0.6037367403,
+        0.1454472936,
+        0.2508159661
+      ],
+      "segment": "radius_r"
+    },
+    "STRN": {
+      "face": 13903,
+      "barycentric": [
+        7.7313e-06,
+        0.0839972765,
+        0.9159949922
+      ],
+      "segment": "torso"
+    },
+    "T10": {
+      "face": 13835,
+      "barycentric": [
+        7.8897e-06,
+        0.1754376342,
+        0.824554476
+      ],
+      "segment": "torso"
+    }
+  }
+}

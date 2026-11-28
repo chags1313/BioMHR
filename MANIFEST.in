@@ -1,0 +1,3 @@
+include README.md LICENSE NOTICE
+recursive-include docs *.md
+include examples/quickstart.ipynb

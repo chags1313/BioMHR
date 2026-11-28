@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "biomhr"
+dynamic = ["version"]
+description = "DataFrame-first musculoskeletal modeling with MHR and MyoFullBody"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "chags1313"}]
+keywords = ["biomechanics", "motion capture", "musculoskeletal modeling", "MHR", "MuJoCo"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
+dependencies = ["numpy>=1.26", "scipy>=1.11", "pandas>=2.0"]
+
+[project.optional-dependencies]
+fit = ["torch>=2.2"]
+msk = ["mujoco>=3.4,<4", "myo-sim==0.2.5", "osqp>=1.0,<2", "trimesh>=4.5,<6", "rtree>=1.2"]
+viz = ["pillow>=10", "ipython>=8", "plotly>=5.24", "imageio-ffmpeg>=0.5"]
+dev = ["pytest>=8", "build>=1.2", "twine>=5"]
+
+[project.urls]
+Repository = "https://github.com/chags1313/BioMHR"
+Issues = "https://github.com/chags1313/BioMHR/issues"
+
+[tool.setuptools.dynamic]
+version = {attr = "biomhr.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.setuptools.package-data]
+biomhr = ["assets/*.json"]
+"biomhr._native" = ["*.cpp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,1 +1,109 @@
+# BioMHR
 
+BioMHR fits a skin mesh and musculoskeletal model from motion data in a pandas
+DataFrame. It fits the MuJoCo MyoFullBody skeleton directly to the MHR skin and
+rig, then optionally estimates joint moments, ground reaction forces, and muscle
+recruitment. OpenSim and Moco are optional comparison tools for external
+validation. BioMHR runs without them.
+
+## Install
+
+Requires Python 3.11 or later. Install from GitHub with the fitting, dynamics, and
+notebook visualization dependencies.
+
+```bash
+python -m pip install "biomhr[fit,msk,viz] @ git+https://github.com/chags1313/BioMHR.git"
+```
+
+```python
+import biomhr as bio
+
+bio.download_mhr()
+# Or point to a local copy of the MHR v1.0.1 checkpoint.
+# bio.configure(model_path="assets/mhr_model.pt")
+```
+
+For Linux headless PNG and MP4 rendering, set `MUJOCO_GL=egl` before the
+first import of MuJoCo. See [MuJoCo rendering setup](https://mujoco.readthedocs.io/en/stable/python.html#rendering).
+
+## Fit a trial
+
+Use one row per frame with a strictly increasing `time_s` column. The built-in
+marker layout uses columns such as `LASI_x`, `LASI_y`, and `LASI_z`. Coordinates
+default to metres in a Y-up world frame. A `MarkerMap` or `PoseMap` can rename
+columns and specify axes, units, and the time column.
+
+```python
+trial = bio.fit_msk(
+    marker_df,
+    mass_kg=72.0,
+    ground="standing",
+    loads=[bio.AttachedMass("hand_r", mass_kg=3.0, center_m=(0.0, 0.0, 0.0))],
+)
+
+angles = trial.get_joint_angles()
+moments = trial.get_joint_moments()
+grf = trial.get_grf()
+activations = trial.get_muscle_activations()
+tendon_forces = trial.get_tendon_forces()
+waist_cm = trial.get_body_measurements().loc["waist_circumference", "value"]
+```
+
+Choose `hand_l` for a left-hand load and supply the measured dumbbell centre
+relative to the hand frame when known. `compute="kinematics"` needs only motion
+inputs. `compute="dynamics"` adds inverse dynamics and ground reactions.
+`compute="muscles"` also solves for muscle recruitment. Providing ground inputs
+selects the muscle solve by default.
+
+| Input | Entry point |
+| --- | --- |
+| 3D markers | `bio.skin_fit_markers(df, mapping=...)` |
+| MediaPipe and RTMW3D joints | `bio.skin_fit_pose(df, source="mediapipe")` or `source="rtmw3d"` |
+| RTMW pixels | `bio.skin_fit_pose(df, source="rtmw", shape=..., camera=...)` |
+| SAM 3D Body, InstantHMR, or raw MHR | `bio.skin_fit_shape(df, source="sam3d")`, `"instanthmr"`, or `"mhr"`. Use `skin_fit_pose` to decode native motion. |
+| SMPL or SMPL-X vertices | `bio.skin_from_smpl(df, converter=...)` |
+| Posed MHR skin | `bio.skel_from_skin(skin)` or `bio.fit_msk(skin)` |
+| Fitted MyoFullBody skeleton | `bio.muscles_from_skel(skeleton, mass_kg=..., ground=...)` |
+
+See [inputs and mappings](docs/inputs.md) for full DataFrame schemas, participant
+calibration, and camera placement. The [quickstart notebook](examples/quickstart.ipynb)
+uses a synthetic trial and the public reference model.
+
+## Read or render results
+
+```python
+trial.plot(angles, names=["r_shoulder_abduction", "r_elbow_flexion"]).show()
+trial.render_3d(frame=0).show()
+```
+
+```python
+# Display these objects directly in a Jupyter cell.
+trial.render_image(frame=0)
+```
+
+```python
+trial.render_video(save=True, filename="trial.mp4")
+```
+
+The renders show the skin, bones, and muscle paths without text overlays.
+Use `layers=("skeleton", "muscles")` to show specific layers. Muscle colour
+tracks activation across the clip. Grey paths have unavailable activations.
+
+```python
+trial.save("results/subject_trial")
+saved = bio.load_trial("results/subject_trial", restore_model=True)
+```
+
+[Results and conventions](docs/results.md) describes the estimated measurements,
+clinical angle definitions, dynamics assumptions, and quality fields.
+
+## References
+
+- [Momentum Human Rig (MHR)](https://github.com/facebookresearch/MHR)
+- [MyoSim and MyoFullBody](https://github.com/MyoHub/myo_sim)
+- [Rajagopal et al., full-body musculoskeletal model](https://doi.org/10.1109/TBME.2016.2586891)
+- [Holzbaur et al., upper-extremity musculoskeletal model](https://doi.org/10.1007/s10439-005-3320-7)
+- [MyoSuite musculoskeletal simulation](https://arxiv.org/abs/2205.13600)
+
+BioMHR source code is licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE)
+for model and coordinate provenance.

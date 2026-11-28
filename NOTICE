@@ -1,0 +1,22 @@
+BioMHR
+
+The native rotational spline boundary conditions follow OpenSim SimmSpline.cpp
+by Peter Loan. Copyright (c) 2005–2017 Stanford University and the Authors.
+OpenSim is licensed under the Apache License, Version 2.0.
+https://github.com/opensim-org/opensim-core/blob/main/OpenSim/Common/SimmSpline.cpp
+
+BioMHR uses the MHR reference model from Meta Platforms, Inc. and affiliates.
+The model is obtained separately under its upstream terms.
+https://github.com/facebookresearch/MHR
+
+The MyoFullBody skeleton and muscle definitions are loaded from MyoSim.
+MyoSim and its model assets are obtained separately under their upstream terms.
+https://github.com/MyoHub/myo_sim
+
+The numerical joint definitions and reference frames come from the published
+Rajagopal2016 model by Apoorva Rajagopal, Christopher L. Dembia, Matthew S.
+DeMers, Denny D. Delp, Jennifer L. Hicks, and Scott L. Delp.
+https://github.com/opensim-org/opensim-models/blob/d9b05d470b1a481c222372c85b75772faf8f7792/Models/Rajagopal/Rajagopal2016.osim
+
+The virtual marker positions were located on the public MHR v1.0.1 neutral
+skin using its anatomical joints.

@@ -1,0 +1,194 @@
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import biomhr as bio
+from biomhr.inputs import POSE_TARGETS, _input_table
+from biomhr.measurements import _perimeter
+
+
+def test_custom_coordinate_map_and_missing_data():
+    frame = pd.DataFrame(
+        {
+            "second": [0.0, 0.1],
+            "marker_x": [10.0, np.nan],
+            "marker_y": [20.0, 20.0],
+            "marker_z": [30.0, 30.0],
+            "marker_confidence": [0.8, 1.0],
+        }
+    )
+    mapping = bio.MarkerMap(
+        names={"marker": "LASI"},
+        time_column="second",
+        units="cm",
+        axes=[[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+    )
+    out = _input_table(frame, "markers", mapping)
+    assert out.names == ("LASI",)
+    np.testing.assert_allclose(out.points[0, 0], [-0.2, 0.1, 0.3])
+    np.testing.assert_allclose(out.confidence[:, 0], [0.8, 0.0])
+    with pytest.raises(ValueError, match="strictly increasing"):
+        _input_table(frame.assign(second=0.1), "markers", mapping)
+
+
+def test_mesh_circumference_with_unrelated_surface():
+    mesh = pytest.importorskip("trimesh")
+    torso = mesh.creation.cylinder(radius=0.15, height=0.5, sections=96)
+    limb = mesh.creation.cylinder(radius=0.05, height=0.5, sections=48)
+    limb.apply_translation([0.3, 0.0, 0.0])
+    body = mesh.util.concatenate(torso, limb)
+    plane = bio.MeasurementPlane(point_m=(0.0, 0.0, 0.03), normal=(0.0, 0.0, 1.0))
+    circumference = _perimeter(body.vertices, body.faces, plane)
+    assert circumference == pytest.approx(2 * np.pi * 0.15, rel=0.001)
+
+
+@pytest.fixture(scope="module")
+def native():
+    pytest.importorskip("torch")
+    checkpoint = os.environ.get("BIOMHR_MODEL_PATH")
+    if not checkpoint or not Path(checkpoint).is_file():
+        pytest.skip("Set BIOMHR_MODEL_PATH to run the reference model tests.")
+    bio.configure(model_path=checkpoint)
+    return pd.DataFrame(
+        {
+            "time_s": np.arange(8) / 30,
+            "identity_coeffs": [np.zeros(45)] * 8,
+            "model_parameters": [np.zeros(204)] * 8,
+        }
+    )
+
+
+def test_native_shape_sources_and_height(native):
+    sam = native.rename(
+        columns={
+            "identity_coeffs": "shape_params",
+            "model_parameters": "mhr_model_params",
+        }
+    )
+    instant = sam.rename(columns={"mhr_model_params": "mhr_params"})
+    shape = bio.skin_fit_shape(sam, source="sam3d", height_m=1.7)
+    other = bio.skin_fit_shape(instant, source="instanthmr", height_m=1.7)
+    np.testing.assert_array_equal(shape.vertices_m, other.vertices_m)
+    values = shape.get_body_measurements()["value"]
+    assert values["height"] == pytest.approx(170.0, rel=1e-6)
+    assert 50.0 < values["waist_circumference"] < 150.0
+    assert values["waist_to_hip_ratio"] == pytest.approx(
+        values["waist_circumference"] / values["hip_circumference"]
+    )
+
+
+def test_marker_and_pose_adapters(native):
+    baseline = bio.skin_fit_pose(native, source="mhr")
+    options = bio.SkinOptions(
+        calibration_steps=15, coarse_steps=20, refine_steps=16, smoothing_seconds=0
+    )
+    markers = {"time_s": baseline.time_s}
+    for name, p in zip(baseline.marker_names, baseline.markers_m.transpose(1, 0, 2)):
+        markers.update({f"{name}_{axis}": p[:, i] for i, axis in enumerate("xyz")})
+    skin = bio.skin_fit_markers(pd.DataFrame(markers), options=options)
+    assert skin.valid.all() and skin.quality["world_calibrated"]
+    assert np.median(skin.quality["landmark_rmse_mm"]) < 35.0
+    pose = {"time_s": baseline.time_s}
+    for name, joint in POSE_TARGETS.items():
+        p = baseline.state_cm[:, list(baseline.rig_names).index(joint), :3] / 100
+        pose.update({f"{name}_{axis}": p[:, i] for i, axis in enumerate("xyz")})
+    skin = bio.skin_fit_pose(
+        pd.DataFrame(pose), source="mediapipe", shape=baseline.shape, options=options
+    )
+    assert skin.valid.all() and not skin.quality["world_calibrated"]
+    assert np.median(skin.quality["landmark_rmse_mm"]) < 35.0
+    camera_xyz = (baseline.state_cm[:, :, :3] / 100) * [1.0, -1.0, -1.0] + [
+        0.0,
+        1.0,
+        4.0,
+    ]
+    K = np.array([[950.0, 0.0, 320.0], [0.0, 950.0, 240.0], [0.0, 0.0, 1.0]])
+    for name, joint in POSE_TARGETS.items():
+        p = camera_xyz[:, list(baseline.rig_names).index(joint)] @ K.T
+        for i, axis in enumerate("xy"):
+            pose[f"{name}_{axis}"] = p[:, i] / p[:, 2]
+    skin = bio.skin_fit_pose(
+        pd.DataFrame(pose),
+        source="rtmw",
+        shape=baseline.shape,
+        options=options,
+        camera=bio.Camera(K),
+        up_axis="Z",
+    )
+    assert skin.valid.all() and not skin.quality["world_calibrated"]
+    assert np.median(skin.quality["pixel_residual"]) < 20.0
+
+
+def test_smpl_converter_contract(native):
+    class Converter:
+        def convert_smpl2mhr(self, *, smpl_vertices, single_identity):
+            assert smpl_vertices.shape == (len(native), 6890, 3)
+            assert single_identity
+            params = {
+                "lbs_model_params": np.stack(native.model_parameters),
+                "identity_coeffs": np.zeros((1, 45)),
+            }
+            return SimpleNamespace(result_parameters=params)
+
+    frame = pd.DataFrame(
+        {"time_s": native.time_s, "vertices_m": [np.zeros((6890, 3))] * len(native)}
+    )
+    skin = bio.skin_from_smpl(frame, converter=Converter())
+    assert skin.valid.all() and skin.skin_m.shape[0] == len(native)
+
+
+@pytest.fixture(scope="module")
+def trial(native):
+    pytest.importorskip("myo_sim")
+    return bio.fit_msk(
+        native,
+        source="mhr",
+        coordinate_frame="world",
+        world_translation_m=(0.0, 0.0, 0.0),
+        mass_kg=65.0,
+        ground="standing",
+        loads=[bio.AttachedMass("hand_r", 2.0)],
+    )
+
+
+def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
+    assert trial.skeleton.quality["direct_mhr"]
+    assert "r_shoulder_abduction" in trial.get_joint_angles()
+    assert "hip_flexion_r" in trial.get_model_coordinates()
+    assert trial.get_joint_angular_velocities().attrs["units"] == "deg/s"
+    assert trial.get_muscle_activations().shape == (len(trial.time_s), 416)
+    active = trial.get_muscle_activations().to_numpy()
+    assert np.nanmin(active) >= 0.0 and np.nanmax(active) <= 1.0
+    assert np.nanmax(trial.get_tendon_forces().to_numpy()) > 0.0
+    y = trial.get_grf()[["right.y", "left.y"]].sum(axis=1)
+    np.testing.assert_allclose(y, 67.0 * 9.80665, rtol=0.01)
+    paths = trial.save(tmp_path)
+    assert all(path.is_file() for path in paths.values())
+    loaded = bio.load_trial(tmp_path, restore_model=True)
+    pd.testing.assert_frame_equal(loaded.get_joint_angles(), trial.get_joint_angles())
+    pd.testing.assert_frame_equal(loaded.get_tendon_forces(), trial.get_tendon_forces())
+    pd.testing.assert_frame_equal(
+        loaded.get_body_measurements(), trial.get_body_measurements()
+    )
+    np.testing.assert_allclose(
+        loaded.calibration.model.site_pos, trial.calibration.model.site_pos, atol=1e-7
+    )
+
+
+def test_notebook_displays(trial, tmp_path):
+    pytest.importorskip("plotly")
+    fig = trial.render_3d()
+    assert {obj.name for obj in fig.data} == {"Skin", "Skeleton", "Muscles"}
+    if not os.environ.get("MUJOCO_GL"):
+        pytest.skip("Set MUJOCO_GL to enable offscreen image and video tests.")
+    pytest.importorskip("IPython")
+    video_path = tmp_path / "trial.mp4"
+    image = trial.render_image(size=256)
+    video = trial.render_video(size=256, save=True, filename=video_path)
+    assert image.data.startswith(b"\x89PNG") and image._repr_png_()
+    assert "<video" in video._repr_html_()
+    assert video_path.read_bytes()[4:8] == b"ftyp"

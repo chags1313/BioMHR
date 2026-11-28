@@ -1,0 +1,66 @@
+name: Verify BioMHR
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      MUJOCO_GL: egl
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.2"
+          python -m pip install ".[fit,msk,viz,dev]"
+      - name: Run test suite
+        run: |
+          export BIOMHR_MODEL_PATH="$(python -c 'from biomhr import download_mhr; print(download_mhr())')"
+          python -m pytest -q
+      - name: Build and check distributions
+        run: |
+          python -m build
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: distributions
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: distributions
+          path: dist
+      - name: Publish v0.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          wheel=dist/biomhr-0.1.0-py3-none-any.whl
+          source=dist/biomhr-0.1.0.tar.gz
+          if test -f "$wheel" && test -f "$source" && ! gh release view v0.1.0 >/dev/null 2>&1; then
+            gh release create v0.1.0 "$wheel" "$source" --target "$GITHUB_SHA" \
+              --title "BioMHR 0.1.0" --notes-file docs/release-0.1.0.md
+          fi

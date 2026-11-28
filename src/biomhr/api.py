@@ -1,0 +1,481 @@
+"""The DataFrame-first musculoskeletal analysis interface."""
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.integrate import cumulative_trapezoid
+
+from ._msk_dynamics import solve
+from .msk import AppliedWrench, AttachedMass, MSKFit, _mujoco
+from .msk import fit_msk as _fit_skeleton
+from .results import AngleResult, SkinFit
+from .skin import skin_fit_markers, skin_fit_pose
+
+
+def skel_from_skin(skin, *, calibration=None, mass_kg=None, **options):
+    """Fit MyoFullBody directly to a posed MHR skin and rig."""
+    if not isinstance(skin, SkinFit):
+        raise TypeError("Pass a SkinFit from a BioMHR skin fitting function.")
+    return _fit_skeleton(skin, calibration=calibration, mass_kg=mass_kg, **options)
+
+
+def muscles_from_skel(
+    skeleton, *, mass_kg=None, ground=None, loads=(), recruitment=True, **options
+):
+    """Run prescribed-motion dynamics on the fitted MyoFullBody model."""
+    if not isinstance(skeleton, MSKFit) or skeleton._skin is None:
+        raise TypeError("Pass the live skeleton returned by skel_from_skin().")
+    if not skeleton._skin.quality.get("world_calibrated"):
+        raise ValueError(
+            "Dynamics need metric motion in a gravity-aligned world frame."
+        )
+    if mass_kg is None and not skeleton.quality.get("mass_supplied"):
+        raise ValueError("Dynamics need the participant's mass_kg.")
+    if ground is None:
+        raise ValueError(
+            "Specify ground='standing', measured AppliedWrench objects, or ground='none'."
+        )
+    if isinstance(ground, str):
+        if ground not in ("standing", "none"):
+            raise ValueError(
+                "Use 'standing' or 'none', or pass measured ground wrenches."
+            )
+        support = ()
+    else:
+        support = tuple(ground)
+        if not support or any(
+            not isinstance(w, AppliedWrench) or not w.ground_label for w in support
+        ):
+            raise ValueError(
+                "Measured ground wrenches need an application body and ground_label."
+            )
+    loads = tuple(loads)
+    if any(not isinstance(w, (AttachedMass, AppliedWrench)) for w in loads):
+        raise TypeError("loads must contain AttachedMass or AppliedWrench objects.")
+    if any(isinstance(w, AppliedWrench) and w.ground_label for w in loads):
+        raise ValueError("Pass labeled ground wrenches through ground=.")
+    return solve(
+        skeleton,
+        mass_kg=mass_kg,
+        recruitment=recruitment,
+        ground="standing" if isinstance(ground, str) and ground == "standing" else None,
+        payloads=[w for w in loads if isinstance(w, AttachedMass)],
+        wrenches=[*support, *(w for w in loads if isinstance(w, AppliedWrench))],
+        **options,
+    )
+
+
+def fit_msk(
+    df,
+    *,
+    source="markers",
+    mapping=None,
+    shape=None,
+    calibration=None,
+    mass_kg=None,
+    ground=None,
+    loads=(),
+    units=None,
+    up_axis="Y",
+    coordinate_frame=None,
+    camera=None,
+    world_translation_m=None,
+    compute="auto",
+    skin_options=None,
+    skeleton_options=None,
+    dynamics_options=None,
+):
+    """Fit an MSK trial from a DataFrame or an existing SkinFit."""
+    if compute not in ("auto", "kinematics", "dynamics", "muscles"):
+        raise ValueError("compute must be auto, kinematics, dynamics, or muscles.")
+    loads = tuple(loads)
+    if compute == "auto":
+        compute = "muscles" if ground is not None or loads else "kinematics"
+    if compute != "kinematics" and (
+        ground is None
+        or (mass_kg is None and not getattr(calibration, "mass_supplied", False))
+    ):
+        raise ValueError("Supply participant mass_kg and ground for dynamics.")
+    if compute == "kinematics" and (ground is not None or loads):
+        raise ValueError(
+            "Use compute='dynamics' or 'muscles' for ground and applied loads."
+        )
+    shared = dict(
+        mapping=mapping,
+        shape=shape,
+        units=units,
+        up_axis=up_axis,
+        coordinate_frame=coordinate_frame,
+        options=skin_options,
+    )
+    if isinstance(df, SkinFit):
+        if any(
+            v is not None
+            for v in (
+                mapping,
+                shape,
+                units,
+                coordinate_frame,
+                skin_options,
+                camera,
+                world_translation_m,
+            )
+        ):
+            raise ValueError(
+                "Apply skin fitting and placement options when creating the SkinFit."
+            )
+        skin = df
+    elif source == "markers":
+        if camera is not None or world_translation_m is not None:
+            raise ValueError(
+                "Place marker coordinates in the desired frame before fitting."
+            )
+        skin = skin_fit_markers(df, **shared)
+    else:
+        skin = skin_fit_pose(
+            df,
+            source=source,
+            camera=camera,
+            world_translation_m=world_translation_m,
+            **shared,
+        )
+    skeleton = skel_from_skin(
+        skin,
+        calibration=calibration,
+        mass_kg=mass_kg if calibration is None else None,
+        **(skeleton_options or {}),
+    )
+    angles = skeleton.angles()
+    dynamics = None
+    if compute != "kinematics":
+        dynamics = muscles_from_skel(
+            skeleton,
+            mass_kg=mass_kg if calibration is not None else None,
+            ground=ground,
+            loads=loads,
+            recruitment=compute == "muscles",
+            **(dynamics_options or {}),
+        )
+    return MSKTrial(skin, skeleton, angles, dynamics)
+
+
+def _table(time, values, names, units, valid=None, **attrs):
+    x = np.asarray(values, float)
+    if valid is not None:
+        mask = np.asarray(valid, bool)
+        if mask.ndim < x.ndim:
+            mask = mask[:, None]
+        x = np.where(mask, x, np.nan)
+    table = pd.DataFrame(x, columns=names, index=pd.Index(time, name="time_s"))
+    table.attrs.update(units=units, **attrs)
+    return table
+
+
+def _runs(time, keep, max_gap_s=None):
+    gap = (
+        max_gap_s
+        if max_gap_s is not None
+        else 3 * np.median(np.diff(time))
+        if len(time) > 1
+        else np.inf
+    )
+    if not gap > 0:
+        raise ValueError("max_gap_s must be positive.")
+    valid = np.flatnonzero(keep)
+    cuts = np.flatnonzero((np.diff(valid) > 1) | (np.diff(time[valid]) > gap)) + 1
+    return np.split(valid, cuts)
+
+
+@dataclass
+class MSKTrial:
+    """Synchronized skin, skeleton, clinical angles, and optional dynamics."""
+
+    skin: SkinFit
+    skeleton: MSKFit
+    angles: AngleResult
+    dynamics: object | None = None
+
+    @property
+    def time_s(self):
+        return self.skeleton.time_s
+
+    @property
+    def calibration(self):
+        return self.skeleton.calibration
+
+    def get_body_measurements(self, **options):
+        """Estimate anthropometry from the skin and neutral body shape."""
+        return self.skin.get_body_measurements(**options)
+
+    def get_joint_angles(self, *, units="deg"):
+        """Return BioMHR's anatomical joint coordinates."""
+        if units not in ("rad", "deg"):
+            raise ValueError("Use units='deg' or units='rad'.")
+        x = self.angles.values
+        if self.angles.units != units:
+            x = np.radians(x) if units == "rad" else np.degrees(x)
+        return _table(self.time_s, x, self.angles.names, units, self.angles.valid)
+
+    def _angle_rate(self, order, units, max_gap_s):
+        x = self.get_joint_angles(units=units)
+        data = x.to_numpy()
+        result = np.full_like(data, np.nan)
+        period = 2 * np.pi if units == "rad" else 360.0
+        for column in range(data.shape[1]):
+            for rows in _runs(self.time_s, np.isfinite(data[:, column]), max_gap_s):
+                if len(rows) >= 3:
+                    y = np.unwrap(data[rows, column], period=period)
+                    for _ in range(order):
+                        y = np.gradient(y, self.time_s[rows], edge_order=2)
+                    result[rows, column] = y
+        return _table(
+            self.time_s, result, x.columns, units + ("/s" if order == 1 else "/s²")
+        )
+
+    def get_joint_angular_velocities(self, *, units="deg", max_gap_s=None):
+        """Return the signed rate of each clinical angle."""
+        return self._angle_rate(1, units, max_gap_s)
+
+    def get_joint_accelerations(self, *, units="deg", max_gap_s=None):
+        """Return the signed acceleration of each clinical angle."""
+        return self._angle_rate(2, units, max_gap_s)
+
+    def get_joint_speeds(self, **options):
+        """Return the unsigned rate of each clinical angle."""
+        return self.get_joint_angular_velocities(**options).abs()
+
+    def get_range_of_motion(self, *, percentiles=(0.0, 100.0), units="deg"):
+        a, b = percentiles
+        if not 0 <= a <= b <= 100:
+            raise ValueError("Percentiles must be ordered and within [0, 100].")
+        x = self.get_joint_angles(units=units)
+        lo, hi = x.quantile(a / 100), x.quantile(b / 100)
+        return pd.DataFrame(
+            {"minimum": lo, "maximum": hi, "range": hi - lo, "units": units}
+        )
+
+    def get_model_coordinates(self):
+        values = self.skeleton.model_coordinates()
+        return _table(
+            self.time_s,
+            np.column_stack(list(values.values())),
+            list(values),
+            {
+                name: pair[1]
+                for name, pair in self.skeleton.quality["coordinate_columns"].items()
+            },
+            self.skeleton.valid,
+        )
+
+    def _dynamics(self):
+        if self.dynamics is None:
+            raise ValueError(
+                "This trial needs a dynamics solve with mass and ground inputs."
+            )
+        return self.dynamics
+
+    def get_joint_moments(self):
+        """Net generalized moments for rotational MuJoCo coordinates."""
+        d = self._dynamics()
+        rotational = d.joint_units == "N m"
+        return _table(
+            self.time_s,
+            d.joint_loads[:, rotational],
+            d.joint_names[rotational],
+            "N m",
+            d.valid,
+        )
+
+    def get_joint_loads(self):
+        """Return generalized moments and forces with units by coordinate."""
+        d = self._dynamics()
+        return _table(
+            self.time_s,
+            d.joint_loads,
+            d.joint_names,
+            dict(zip(d.joint_names, d.joint_units)),
+            d.valid,
+        )
+
+    def get_reserve_loads(self):
+        """Report demand left to reserve actuators during muscle recruitment."""
+        d = self._dynamics()
+        if d.quality["recruitment"] == "disabled":
+            raise ValueError("Select compute='muscles' to estimate reserve loads.")
+        return _table(
+            self.time_s,
+            d.reserve_loads,
+            d.joint_names,
+            dict(zip(d.joint_names, d.joint_units)),
+            d.valid,
+        )
+
+    def get_joint_power(self):
+        d = self._dynamics()
+        return _table(self.time_s, d.joint_power_w, d.joint_names, "W", d.valid)
+
+    def get_joint_work(self, *, max_gap_s=None):
+        """Return cumulative positive and signed negative work in each valid run."""
+        power = self.get_joint_power()
+        parts = {}
+        for name in power:
+            q = power[name].to_numpy()
+            for sign, fn in (("positive", np.maximum), ("negative", np.minimum)):
+                w = np.full(len(q), np.nan)
+                for rows in _runs(self.time_s, np.isfinite(q), max_gap_s):
+                    if len(rows) >= 2:
+                        w[rows] = cumulative_trapezoid(
+                            fn(q[rows], 0.0), self.time_s[rows], initial=0.0
+                        )
+                parts[f"{name}.{sign}"] = w
+        return _table(
+            self.time_s, np.column_stack(list(parts.values())), list(parts), "J"
+        )
+
+    def _ground_series(self, key, units):
+        d = self._dynamics()
+        names = [f"{label}.{axis}" for label in d.ground_labels for axis in "xyz"]
+        return _table(
+            self.time_s,
+            getattr(d, key).reshape(len(self.time_s), len(names)),
+            names,
+            units,
+            d.valid,
+            source=d.quality["ground"],
+            up_axis=self.skeleton.conventions["world_up_axis"],
+        )
+
+    def get_grf(self):
+        return self._ground_series("ground_force_n", "N")
+
+    def get_center_of_pressure(self):
+        return self._ground_series("ground_cop_m", "m")
+
+    def get_center_of_mass(self):
+        """Return the participant model's body COM in input world axes."""
+        model = self._live_model()
+        mj = _mujoco()
+        data = mj.MjData(model)
+        position = np.full((len(self.time_s), 3), np.nan)
+        for i in np.flatnonzero(self.skeleton.valid):
+            data.qpos[:] = self.skeleton.qpos[i]
+            mj.mj_kinematics(model, data)
+            mj.mj_comPos(model, data)
+            position[i] = data.subtree_com[0]
+        return _table(
+            self.time_s,
+            position @ self.skeleton.quality["input_to_z_up"],
+            ("x", "y", "z"),
+            "m",
+        )
+
+    def get_segment_positions(self):
+        """Return anatomical segment origins in input world axes."""
+        origins = self.skeleton.body_origins_m
+        labels = [f"{name}.{axis}" for name in origins for axis in "xyz"]
+        return _table(
+            self.time_s,
+            np.column_stack(list(origins.values())),
+            labels,
+            "m",
+            self.skeleton.valid,
+        )
+
+    def _live_model(self):
+        if self.calibration is None:
+            raise ValueError(
+                "Reload the trial with restore_model=True to use model geometry."
+            )
+        return self.calibration.model
+
+    def _muscles(self, field, units):
+        d = self._dynamics()
+        if d.quality["recruitment"] == "disabled":
+            raise ValueError("Select compute='muscles' to estimate muscle recruitment.")
+        return _table(self.time_s, getattr(d, field), d.muscle_names, units, d.valid)
+
+    def get_muscle_activations(self):
+        return self._muscles("activation", "fraction")
+
+    def get_tendon_forces(self):
+        return self._muscles("tendon_force_n", "N")
+
+    def get_musculotendon_lengths(self):
+        return self._muscles("musculotendon_length_m", "m")
+
+    def get_moment_arms(self):
+        d = self._dynamics()
+        if not d.moment_arms.size:
+            raise ValueError("Request return_moment_arms in dynamics_options.")
+        return d.moment_arms
+
+    def get_quality(self):
+        """Return source, fit residuals, validity, and dynamics diagnostics."""
+        d = self.dynamics
+        out = {
+            "skin": self.skin.quality,
+            "skeleton": self.skeleton.quality,
+            "clinical": self.angles.quality,
+            "position_error_m": self.skeleton.position_error_m,
+            "orientation_error_deg": self.skeleton.orientation_error_deg,
+        }
+        if d is not None:
+            out.update(
+                dynamics=d.quality,
+                root_residual=d.root_residual,
+                reserve_loads=d.reserve_loads,
+            )
+        return out
+
+    def render_3d(self, *, frame=0, **options):
+        from .visualization import render_3d
+
+        return render_3d(self, frame=frame, **options)
+
+    def render_image(self, *, frame=0, save=False, filename=None, **options):
+        from .visualization import render_image
+
+        return render_image(self, frame=frame, save=save, filename=filename, **options)
+
+    def render_video(self, *, save=False, filename=None, **options):
+        from .visualization import render_video
+
+        return render_video(self, save=save, filename=filename, **options)
+
+    def plot(self, signals, *, names=None):
+        """Plot a time-indexed results DataFrame in Plotly."""
+        import plotly.express as px
+
+        view = signals if names is None else signals.loc[:, list(names)]
+        return px.line(
+            view,
+            labels={
+                "value": str(view.attrs.get("units", "value")),
+                "index": "time (s)",
+            },
+        )
+
+    def save(self, folder):
+        """Save trial arrays and model-independent metadata."""
+        folder = Path(folder)
+        results = {
+            "skin": self.skin,
+            "skeleton": self.skeleton,
+            "angles": self.angles,
+            "dynamics": self.dynamics,
+            "shape": self.skin.shape,
+        }
+        paths = {
+            name: result.save(folder / f"{name}.npz")
+            for name, result in results.items()
+            if result is not None
+        }
+        (folder / "trial.json").write_text(
+            json.dumps({"schema": "biomhr.trial.v1", "results": list(paths)}, indent=2)
+            + "\n",
+            encoding="utf-8",
+        )
+        return paths
