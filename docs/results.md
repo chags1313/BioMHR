@@ -11,6 +11,7 @@ are represented by `NaN`. Keep quality fields alongside exported results.
 | Anatomical segment origins and participant COM | `get_segment_positions`, `get_center_of_mass` |
 | Net generalized joint moments, loads, power and work | `get_joint_moments`, `get_joint_loads`, `get_joint_power`, `get_joint_work` |
 | Ground forces and centres of pressure | `get_grf`, `get_center_of_pressure` |
+| Sole heights relative to the floor | `get_foot_clearance` |
 | Muscle activations, tendon forces and lengths | `get_muscle_activations`, `plot_muscle_activations`, `get_tendon_forces`, `get_musculotendon_lengths` |
 | Moment arms and reserve loads | `get_moment_arms`, `get_reserve_loads` |
 | Skin measurements | `get_body_measurements` |
@@ -60,6 +61,17 @@ passive tension, and reserve loads. Tendons are rigid and strength is
 population-generic. The model exposes 416 muscle actuators. Actuators spanning
 prescribed digit joints can have unavailable activations and tendon forces
 because the motion cannot identify grip loading.
+
+Activation tables and heatmaps use anatomical names with side and bundle
+labels. For example, `DELT2` is right deltoid (middle) and `vasmed_l` is left
+vastus medialis. Set `labels="model"` on `get_muscle_activations()` to use
+actuator IDs when joining to tendon-force or tendon-length tables. The full
+activation table also exposes the ID-to-name map in `attrs["model_to_label"]`.
+The catalog follows the reference arm, hand, lumbar spine, and leg models.
+[Arm](https://doi.org/10.1007/s10439-005-3320-7)
+[Hand](https://pmc.ncbi.nlm.nih.gov/articles/PMC9020702/)
+[Lumbar spine](https://doi.org/10.1007/s10237-011-0290-6)
+[Leg](https://doi.org/10.1109/TBME.2016.2586891)
 
 Reported joint moments are net generalized torques in MuJoCo coordinates.
 They include inertial demand and use the external loads specified for the
@@ -165,9 +177,20 @@ trial.plot(
 `trial.plot_muscle_activations()` returns an interactive heatmap with one row
 per muscle and time on the horizontal axis. Colour shows activation on a
 fixed zero-to-one scale. Missing estimates appear as gaps. Use `names` to
-focus on a set of columns from `get_muscle_activations()` and `colorscale`
-to change the palette.
+focus on a set of muscles. Both anatomical column names and actuator IDs
+select the same rows. Use `colorscale` to change the palette.
 
 ```python
-trial.plot_muscle_activations(names=selected_muscles).show()
+trial.plot_muscle_activations(names=["Right vastus medialis", "Left vastus medialis"]).show()
+```
+
+`get_foot_clearance()` subtracts the fitted floor height from each sole
+height in metres. For a kinematics-only trial, supply a measured
+`floor_height_m`. Plot the series to check if both feet rise during motion.
+A near-constant clearance on a planted sole indicates a height offset.
+Changing clearance during planted contact points to the pose or its world
+placement.
+
+```python
+trial.plot(trial.get_foot_clearance()).show()
 ```

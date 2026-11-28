@@ -413,6 +413,31 @@ class MSKTrial:
     def get_center_of_pressure(self):
         return self._ground_series("ground_cop_m", "m")
 
+    def get_foot_clearance(self, *, floor_height_m=None):
+        """Return the height of each fitted sole above a fixed floor, in metres."""
+        from ._msk_ground import sole_contacts
+
+        height = floor_height_m
+        if height is None and self.dynamics is not None:
+            height = self.dynamics.quality.get("floor_height_m")
+        if height is None or not np.isfinite(height):
+            raise ValueError("Supply a finite floor_height_m or fit standing dynamics.")
+        transform = np.asarray(self.skeleton.quality["input_to_z_up"])
+        frames = np.flatnonzero(self.skin.valid)
+        patches = sole_contacts(self.skin, frames, transform)
+        if patches is None:
+            raise ValueError("Foot clearance needs a fitted MHR sole mesh.")
+        up = patches[..., 2]
+        low = np.where(np.isfinite(up), up, np.inf).min(axis=2)
+        clearance = np.where(np.isfinite(low), low - height, np.nan)
+        return _table(
+            self.time_s,
+            clearance,
+            ("right_sole", "left_sole"),
+            "m",
+            floor_height_m=float(height),
+        )
+
     def get_center_of_mass(self):
         """Return the participant model's body COM in input world axes."""
         model = self._live_model()
@@ -456,8 +481,19 @@ class MSKTrial:
             raise ValueError("Select compute='muscles' to estimate muscle recruitment.")
         return _table(self.time_s, getattr(d, field), d.muscle_names, units, d.valid)
 
-    def get_muscle_activations(self):
-        return self._muscles("activation", "fraction")
+    def get_muscle_activations(self, *, labels="full"):
+        """Return activations by anatomical name or by model ID."""
+        table = self._muscles("activation", "fraction")
+        if labels == "model":
+            return table
+        if labels != "full":
+            raise ValueError("Use labels='full' or labels='model'.")
+        from ._muscle_names import anatomical_names
+
+        mapping = anatomical_names(table.columns)
+        table.columns = table.columns.map(mapping)
+        table.attrs["model_to_label"] = mapping
+        return table
 
     def get_tendon_forces(self):
         return self._muscles("tendon_force_n", "N")
@@ -524,12 +560,14 @@ class MSKTrial:
             legend_labels=legend_labels,
         )
 
-    def plot_muscle_activations(self, *, names=None, colorscale="Viridis", height=None):
-        """Plot muscle activation over time, with optional column selection."""
+    def plot_muscle_activations(
+        self, *, names=None, labels="full", colorscale="Viridis", height=None
+    ):
+        """Plot muscle activation over time, selecting by display name or model ID."""
         from ._plotly import muscle_heatmap
 
         return muscle_heatmap(
-            self.get_muscle_activations(),
+            self.get_muscle_activations(labels=labels),
             names=names,
             colorscale=colorscale,
             height=height,

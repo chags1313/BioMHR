@@ -62,6 +62,41 @@ predictions for dynamics, place the roots in a metric gravity-aligned world
 frame and set `coordinate_frame="world"` with the external placement in
 `world_translation_m`.
 
+### InstantHMR camera placement
+
+Store each raw `person.cam_trans` vector in the `camera_translation_m`
+column. It uses metres and camera axes with X right, Y down, and Z forward.
+Use `coordinate_frame="camera"` to apply the camera transform to both
+the pose and its translation. [InstantHMR coordinate conventions](https://github.com/Naturalpad-studio/InstantHMR)
+
+```python
+camera = bio.Camera(
+    intrinsics=K,
+    world_rotation=R_camera_to_world,
+    world_translation_m=camera_origin_world_m,
+)
+trial = bio.fit_msk(
+    poses,
+    source="instanthmr",
+    coordinate_frame="camera",
+    camera=camera,
+    up_axis="Y",
+    mass_kg=participant_mass_kg,
+    ground="standing",
+)
+```
+
+`R_camera_to_world` maps the camera axes into the world frame selected by
+`up_axis`. If your calibration supplies a world-to-camera transform
+`x_camera = R @ x_world + t`, use `R.T` and `-R.T @ t` for the camera's
+world rotation and origin. Camera-relative kinematics can omit the
+extrinsics.
+
+For a fixed, level camera, the Y-up axes can be aligned by multiplying the
+raw translation by `[1, -1, -1]`. Pass that converted translation through
+`world_translation_m` with `coordinate_frame="world"` and `up_axis="Y"`.
+For a pitched or rolled camera, use the calibrated transform above.
+
 For SMPL or SMPL-X, supply `time_s` and `vertices_m` and pass Meta's initialized
 LOD 1 [MHR conversion tool](https://github.com/facebookresearch/MHR/tree/main/tools/mhr_smpl_conversion).
 Use the converter instance for your SMPL variant and supply its model assets.

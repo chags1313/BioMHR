@@ -43,7 +43,9 @@ class Figure(go.Figure):
 def _columns(signals, names):
     if names is None:
         return signals
-    return signals.loc[:, [names] if isinstance(names, str) else list(names)]
+    names = [names] if isinstance(names, str) else list(names)
+    aliases = signals.attrs.get("model_to_label", {})
+    return signals.loc[:, [aliases.get(name, name) for name in names]]
 
 
 def plot(
@@ -56,8 +58,11 @@ def plot(
 ):
     """Draw the requested table columns with per-series colors and labels."""
     view = _columns(signals, names)
-    labels = legend_labels or {}
-    palette = colors or {}
+    aliases = signals.attrs.get("model_to_label", {})
+    labels = {
+        aliases.get(name, name): value for name, value in (legend_labels or {}).items()
+    }
+    palette = {aliases.get(name, name): value for name, value in (colors or {}).items()}
     background = css(_color(background_color))
     units = view.attrs.get("units")
     if isinstance(units, dict):

@@ -21,6 +21,7 @@ _NATIVE = {
 _POSE = ("mediapipe", "rtmw", "rtmw3d", "pose")
 _PELVIS = ("LASI", "RASI", "LPSI", "RPSI")
 _HIPS = ("left_hip", "right_hip")
+_MHR_TO_CAMERA = np.diag([1.0, -1.0, -1.0])
 
 
 def _runtime():
@@ -419,8 +420,6 @@ def _native_pose(
     static = runtime.static_shape_idx.cpu().numpy()
     params[:, static] = shape.body["base"][static]
     valid = np.isfinite(params).all(axis=1)
-    if not valid.any():
-        raise ValueError("No valid native MHR frames.")
     if up_axis not in ("Y", "Z"):
         raise ValueError("Use Y- or Z-up coordinates.")
     from scipy.spatial.transform import Rotation
@@ -430,17 +429,38 @@ def _native_pose(
         if up_axis == "Z"
         else np.eye(3)
     )
-    origin = _translation(world_translation_m, len(time))
-    world = coordinate_frame == "world" and world_translation_m is not None
     if camera is not None and not isinstance(camera, Camera):
         raise TypeError("Pass a BioMHR Camera.")
-    camera_view = {"towards_camera_world": R[:, 2].tolist()}
-    if camera is not None and camera.world_rotation is not None:
-        if coordinate_frame != "world":
+    calibrated = camera is not None and camera.world_rotation is not None
+    if source == "instanthmr" and coordinate_frame == "camera":
+        if world_translation_m is not None:
             raise ValueError(
-                "Place native poses in world coordinates before supplying camera extrinsics."
+                "Use the camera_translation_m column with camera-relative InstantHMR poses."
             )
-        camera_view = {"position_world_m": camera.world_translation_m.tolist()}
+        camera_translation = _matrix_column(df, "camera_translation_m", 3)
+        valid &= np.isfinite(camera_translation).all(axis=1)
+        if calibrated:
+            camera_to_output = camera.world_rotation
+            camera_origin = camera.world_translation_m
+        else:
+            camera_to_output = R @ _MHR_TO_CAMERA
+            camera_origin = np.zeros(3)
+        R = camera_to_output @ _MHR_TO_CAMERA
+        origin = camera_translation @ camera_to_output.T + camera_origin
+        world = calibrated
+        camera_view = {"position_world_m": camera_origin.tolist()}
+    else:
+        origin = _translation(world_translation_m, len(time))
+        world = coordinate_frame == "world" and world_translation_m is not None
+        camera_view = {"towards_camera_world": R[:, 2].tolist()}
+        if calibrated:
+            if coordinate_frame != "world":
+                raise ValueError(
+                    "Place native poses in world coordinates before supplying camera extrinsics."
+                )
+            camera_view = {"position_world_m": camera.world_translation_m.tolist()}
+    if not valid.any():
+        raise ValueError("No valid native MHR frames.")
     return _render_skin(
         runtime,
         shape,

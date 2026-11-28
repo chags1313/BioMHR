@@ -83,6 +83,71 @@ def test_native_shape_sources_and_height(native):
     )
 
 
+def test_instanthmr_camera_to_world_placement(native):
+    from scipy.spatial.transform import Rotation
+
+    frame = native.rename(
+        columns={"identity_coeffs": "shape_params", "model_parameters": "mhr_params"}
+    )
+    neutral = bio.skin_fit_pose(frame, source="instanthmr")
+    camera_t = np.broadcast_to([0.15, -0.3, 3.0], (len(frame), 3)).copy()
+    camera_t[-1] = np.nan
+    frame = frame.assign(camera_translation_m=list(camera_t))
+    mhr_to_camera = np.diag([1.0, -1.0, -1.0])
+    mhr_to_world = Rotation.from_euler("zx", [20, 78], degrees=True).as_matrix()
+    rotation = mhr_to_world @ mhr_to_camera
+    origin = np.array([0.1, 0.2, 1.5])
+    K = np.diag([900.0, 900.0, 1.0])
+    camera = bio.Camera(K, world_rotation=rotation, world_translation_m=origin)
+    placed = bio.skin_fit_pose(
+        frame,
+        source="instanthmr",
+        coordinate_frame="camera",
+        camera=camera,
+        up_axis="Z",
+    )
+    expected_translation = camera_t[:-1] @ rotation.T + origin
+    np.testing.assert_allclose(placed.world_translation_m[:-1], expected_translation)
+    np.testing.assert_allclose(
+        placed.skin_m[:-1],
+        neutral.skin_m[:-1] @ mhr_to_world.T + expected_translation[:, None, :],
+        atol=3e-7,
+    )
+    assert placed.quality["world_calibrated"]
+    assert placed.valid[:-1].all() and not placed.valid[-1]
+    assert placed.quality["render_camera"]["position_world_m"] == origin.tolist()
+
+
+def test_instanthmr_camera_vertical_sign_during_squat(native):
+    from biomhr.skin import _runtime
+
+    frame = native.rename(
+        columns={"identity_coeffs": "shape_params", "model_parameters": "mhr_params"}
+    )
+    params = np.stack(frame.mhr_params)
+    runtime = _runtime()
+    for side in ("r", "l"):
+        params[:, runtime.param_names.index(f"{side}_knee_bend")] = np.linspace(
+            0, 0.95, len(frame)
+        )
+    frame = frame.assign(mhr_params=list(params))
+    relative = bio.skin_fit_pose(frame, source="instanthmr")
+    sole_height = relative.skin_m[..., 1].min(axis=1)
+    # The subject moves down in camera coordinates as the knees bend.
+    raw_t = np.column_stack(
+        (np.zeros(len(frame)), sole_height, np.full(len(frame), 3.0))
+    )
+    frame = frame.assign(camera_translation_m=list(raw_t))
+    preview = bio.skin_fit_pose(frame, source="instanthmr", coordinate_frame="camera")
+    np.testing.assert_allclose(preview.skin_m[..., 1].min(axis=1), 0, atol=1e-6)
+    assert not preview.quality["world_calibrated"]
+
+    raw_world = bio.skin_fit_pose(
+        frame, source="instanthmr", coordinate_frame="world", world_translation_m=raw_t
+    )
+    assert np.ptp(raw_world.skin_m[..., 1].min(axis=1)) > 0.1
+
+
 def test_marker_and_pose_adapters(native):
     baseline = bio.skin_fit_pose(native, source="mhr")
     options = bio.SkinOptions(
@@ -173,6 +238,14 @@ def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
     assert quality["ground_contact_source"] == "skin_soles"
     floor = quality["floor_height_m"]
     assert floor == pytest.approx(trial.skin.skin_m[:, :, 1].min(), abs=1e-3)
+    clearance = trial.get_foot_clearance()
+    assert list(clearance.columns) == ["right_sole", "left_sole"]
+    assert clearance.attrs["units"] == "m"
+    assert clearance.attrs["floor_height_m"] == floor
+    np.testing.assert_allclose(clearance, 0.0, atol=1e-3)
+    np.testing.assert_allclose(
+        trial.get_foot_clearance(floor_height_m=floor - 0.03), clearance + 0.03
+    )
     transform = np.asarray(trial.skeleton.quality["input_to_z_up"])
     np.testing.assert_allclose(trial.dynamics.ground_cop_m @ transform[2], floor)
     paths = trial.save(tmp_path)
@@ -358,6 +431,27 @@ def test_muscle_activation_heatmap(trial):
     assert plot.layout.yaxis.autorange == "reversed" and plot.layout.height == 480
     assert '"displaylogo": false' in plot.to_html(include_plotlyjs=False)
     assert trial.plot_muscle_activations().data[0].z.shape == activations.T.shape
+
+    identifiers = trial.get_muscle_activations(labels="model")
+    mapping = activations.attrs["model_to_label"]
+    assert len(set(mapping.values())) == 416
+    assert set(mapping) == set(identifiers.columns)
+    assert all(key != label for key, label in mapping.items())
+    assert mapping["DELT2"] == "Right deltoid (middle)"
+    assert mapping["vasmed_l"] == "Left vastus medialis"
+    assert mapping["IL_R5_r"] == "Right iliocostalis lumborum (thoracic part, rib 5)"
+    np.testing.assert_array_equal(activations, identifiers)
+
+    anatomical = trial.plot_muscle_activations(names=["DELT2", "Left vastus medialis"])
+    assert list(anatomical.data[0].y) == [
+        "RIGHT DELTOID (MIDDLE)",
+        "LEFT VASTUS MEDIALIS",
+    ]
+    original = trial.plot_muscle_activations(names="DELT2", labels="model")
+    assert list(original.data[0].y) == ["DELT2"]
+    line = trial.plot(activations, names="DELT2", colors={"DELT2": "teal"})
+    assert line.data[0].name == "RIGHT DELTOID (MIDDLE)"
+    assert line.data[0].line.color == "rgb(0,128,128)"
 
 
 def test_camera_presets_follow_the_capture_frame(trial):
