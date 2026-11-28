@@ -111,9 +111,11 @@ coverage, and body-scale calibration.
 
 Use `ground="standing"` for an estimate with foot contact on a level floor.
 You can provide `floor_height_m` and a boolean frame × [right, left] `contact_mask`
-in `dynamics_options`. The solver uses prescribed contact to estimate forces
-and centre of pressure. Joint kinematics alone can yield multiple valid
-left–right force distributions.
+in `dynamics_options`. The mask selects the feet that contribute to the force
+and floor estimates. Without a supplied height, BioMHR estimates one level
+floor from the lowest sole skin vertices of the supported feet across the
+trial. The solver uses that plane for the centres of pressure. Joint kinematics
+alone can yield multiple valid left–right force distributions.
 
 For measured data, pass each plate or contact through `ground` as an
 `AppliedWrench` with a `ground_label`. Use forces in newtons, points in metres,

@@ -87,7 +87,8 @@ trial.render_video(view="left_oblique", save=True, filename="trial.mp4")
 
 The renders default to the capture-camera view and show the skin, bones, and
 muscle paths. Ground reaction force arrows appear when the trial includes
-ground wrenches. A floor appears when its height is available. Use
+ground wrenches. Standing dynamics estimates floor height from the fitted sole
+skin. Renders show a floor grid when a height is available. Use
 `layers=("bones", "muscles")` to select body layers. Muscle colour tracks
 activation across the clip. Grey paths have unavailable activations.
 

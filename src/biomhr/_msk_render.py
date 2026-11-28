@@ -23,6 +23,7 @@ from .msk import MSKAnalysis, _mujoco
 from ._render_scene import (
     camera_angles,
     floor_bounds,
+    floor_grid,
     force_color,
     ground_vectors,
     muscle_colors,
@@ -162,6 +163,38 @@ def _draw_grf(mj, scene, forces, frame, palette):
         mj.mjv_connector(geom, arrow, width, bases[frame, k], tips[frame, k])
 
 
+def _add_floor(mj, spec, corners, spacing, palette):
+    box = mj.mjtGeom.mjGEOM_BOX
+    for name in ("floor", "floor_grid"):
+        spec.add_material(
+            name=f"biomhr_{name}",
+            rgba=np.r_[palette[name], 1],
+            specular=0,
+            shininess=0,
+        )
+    spec.worldbody.add_geom(
+        name="biomhr_floor",
+        type=box,
+        group=5,
+        pos=corners.mean(axis=0) - [0, 0, 0.002],
+        material="biomhr_floor",
+        size=np.r_[np.ptp(corners[:, :2], axis=0) / 2, 0.002],
+        contype=0,
+        conaffinity=0,
+    )
+    for segment in floor_grid(corners, spacing):
+        span = np.ptp(segment[:, :2], axis=0)
+        spec.worldbody.add_geom(
+            type=box,
+            group=5,
+            pos=segment.mean(axis=0) + [0, 0, 0.0005],
+            size=np.r_[np.maximum(span / 2, 0.0015), 0.0005],
+            material="biomhr_floor_grid",
+            contype=0,
+            conaffinity=0,
+        )
+
+
 def _set_background(mj, spec, rgb):
     skybox = mj.mjtTexture.mjTEXTURE_SKYBOX
     for texture in list(spec.textures):
@@ -238,6 +271,8 @@ def render(
     grf_scale=0.001,
     show_floor=None,
     floor_height_m=None,
+    floor_size_m=None,
+    floor_grid_m=0.25,
     audit_path=None,
 ):
     """Write .png or .mp4 with no on-frame text or colorbar."""
@@ -350,17 +385,12 @@ def render(
         high[2] += 0.30
     low, high = with_force_bounds(low, high, forces, indices_to_frame)
     if floor_height is not None:
-        floor = floor_bounds(low, high, floor_height)
-        floor_center = floor.mean(axis=0)
-        spec.worldbody.add_geom(
-            name="biomhr_floor",
-            type=mj.mjtGeom.mjGEOM_BOX,
-            group=5,
-            pos=floor_center - [0.0, 0.0, 0.001],
-            rgba=np.r_[palette["floor"], 1.0],
-            size=np.r_[np.ptp(floor[:, :2], axis=0) / 2, 0.001],
-            contype=0,
-            conaffinity=0,
+        _add_floor(
+            mj,
+            spec,
+            floor_bounds(low, high, floor_height, floor_size_m),
+            floor_grid_m,
+            palette,
         )
         low[2], high[2] = min(low[2], floor_height), max(high[2], floor_height)
     model = spec.compile()

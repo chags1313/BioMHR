@@ -18,6 +18,7 @@ from ._render_scene import (
     camera_angles,
     css,
     floor_bounds,
+    floor_grid,
     force_color,
     force_label,
     ground_vectors,
@@ -119,6 +120,8 @@ def render_3d(
     grf_scale=0.001,
     show_floor=None,
     floor_height_m=None,
+    floor_size_m=None,
+    floor_grid_m=0.25,
 ):
     """Return an interactive Plotly view of the fitted trial at one frame."""
     from ._plotly import Figure
@@ -170,6 +173,7 @@ def render_3d(
             color=css(palette[layer]),
             hoverinfo="skip",
             opacity=opacity,
+            legendgroup=layer,
             showlegend=True,
         )
 
@@ -236,16 +240,33 @@ def render_3d(
     if forces is not None:
         low, high = with_force_bounds(low, high, forces, [frame])
         _force_traces(fig, forces, frame, palette, labels, grf_scale)
+    center = (low + high) / 2
+    distance = 2.45
     if floor_height is not None:
-        mesh(
-            floor_bounds(low, high, floor_height),
-            np.array([[0, 1, 2], [0, 2, 3]]),
-            "floor",
-            0.62,
-        )
+        floor = floor_bounds(low, high, floor_height, floor_size_m)
+        subject_span = (high - low).max()
+        mesh(floor, np.array([[0, 1, 2], [0, 2, 3]]), "floor", 0.90)
+        distance *= max(0.55, subject_span / (high - low).max())
+        lines = floor_grid(floor, floor_grid_m)
+        if len(lines):
+            x, y, z = (
+                np.concatenate((lines, np.full((len(lines), 1, 3), np.nan)), axis=1)
+                .reshape(-1, 3)
+                .T
+            )
+            fig.add_scatter3d(
+                x=x,
+                y=y,
+                z=z,
+                mode="lines",
+                line={"color": css(palette["floor_grid"]), "width": 1.2},
+                legendgroup="floor",
+                showlegend=False,
+                hoverinfo="skip",
+            )
 
     _, bearing, pitch = camera_angles(
-        trial.skeleton, view, (low + high) / 2, frame, azimuth, elevation
+        trial.skeleton, view, center, frame, azimuth, elevation
     )
     background = css(palette["background"])
     foreground = "#233142" if np.mean(palette["background"]) > 0.6 else "#e7edf5"
@@ -269,7 +290,7 @@ def render_3d(
             "xaxis": {"visible": False},
             "yaxis": {"visible": False},
             "zaxis": {"visible": False},
-            "camera": plotly_camera(bearing, pitch, 2.45),
+            "camera": plotly_camera(bearing, pitch, distance),
         },
     )
     return fig

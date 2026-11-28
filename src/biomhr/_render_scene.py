@@ -9,7 +9,7 @@ _COLORS = {
     "muscles": "#2952b8",
     "muscles_active": "#ffb022",
     "muscles_unavailable": "#828c99",
-    "floor": "#586575",
+    "floor": "#374653",
     "grf": "#36bca3",
     "grf_right": "#f5a34b",
     "grf_left": "#55cde6",
@@ -56,7 +56,11 @@ def render_colors(background_color, colors):
     if "grf" in supplied:
         supplied.setdefault("grf_right", supplied["grf"])
         supplied.setdefault("grf_left", supplied["grf"])
-    return {name: _color(value) for name, value in {**_COLORS, **supplied}.items()}
+    palette = {name: _color(value) for name, value in {**_COLORS, **supplied}.items()}
+    if "floor_grid" not in palette:
+        floor = palette["floor"]
+        palette["floor_grid"] = 0.84 * floor + 0.16 * (floor.mean() < 0.5)
+    return palette
 
 
 def render_labels(legend_labels):
@@ -121,14 +125,34 @@ def with_force_bounds(low, high, forces, frames):
     return low, high
 
 
-def floor_bounds(low, high, height):
-    """Use a modest floor patch under the visible trial."""
-    margin = max(0.15, (high - low).max() * 0.18)
-    x0, y0 = low[:2] - margin
-    x1, y1 = high[:2] + margin
+def floor_bounds(low, high, height, size_m=None):
+    """Cover the movement area with a platform centered under the trial."""
+    if size_m is None:
+        size_m = np.maximum((high - low)[:2] + 1.4, 2.5)
+    size = np.asarray(size_m, dtype=float)
+    if size.shape not in ((), (2,)) or not np.isfinite(size).all() or np.any(size <= 0):
+        raise ValueError("floor_size_m must be a positive size or an (X, Y) pair.")
+    center = (low[:2] + high[:2]) / 2
+    x0, y0 = center - size / 2
+    x1, y1 = center + size / 2
     return np.array(
         [[x0, y0, height], [x1, y0, height], [x1, y1, height], [x0, y1, height]]
     )
+
+
+def floor_grid(corners, spacing_m):
+    if spacing_m is None:
+        return np.empty((0, 2, 3))
+    if not np.isfinite(spacing_m) or spacing_m <= 0:
+        raise ValueError("floor_grid_m must be positive or None.")
+    (x0, y0, z), (x1, y1, _) = corners[[0, 2]]
+    # Keep a reasonable line count when a large area is rendered.
+    step = spacing_m * max(1, np.ceil(max(x1 - x0, y1 - y0) / (48 * spacing_m)))
+    xs = np.arange(np.ceil(x0 / step), np.floor(x1 / step) + 1) * step
+    ys = np.arange(np.ceil(y0 / step), np.floor(y1 / step) + 1) * step
+    lines = [[(x, y0, z), (x, y1, z)] for x in xs]
+    lines.extend([(x0, y, z), (x1, y, z)] for y in ys)
+    return np.asarray(lines).reshape(-1, 2, 3)
 
 
 def _subject_left(fit, transform, frame):

@@ -9,7 +9,7 @@ from .msk import AppliedWrench, AttachedMass
 from .results import SkinFit, SkinShape
 from .skin import skin_fit_markers, skin_fit_pose, skin_fit_shape, skin_from_smpl
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "AppliedWrench",

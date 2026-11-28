@@ -187,6 +187,43 @@ def _foot_points(mj, calibration, data):
     return np.asarray(ids), np.asarray(points)
 
 
+def _plantar_floor(fit, frames, support, transform):
+    """Estimate a level floor from the fitted skin of the supported feet."""
+    skin = fit._skin
+    if skin is None or skin.shape is None or not skin.skin_m.size:
+        return None
+    shape = skin.shape
+    names = list(shape.rig_names)
+    ankle_names = ("r_talocrural", "l_talocrural")
+    if not set(ankle_names) <= set(names):
+        return None
+    frames = frames[skin.valid[frames] & support[frames].any(axis=1)]
+    if not len(frames):
+        return None
+    frames = frames[np.linspace(0, len(frames) - 1, min(256, len(frames)), dtype=int)]
+
+    neutral = shape.vertices_m
+    ankle = shape.state_cm[[names.index(name) for name in ankle_names], :3]
+    ankle = ankle * (float(shape.body["scale"]) / 100.0)
+    across = (ankle[1] - ankle[0]) * [1, 0, 1]
+    side = (neutral - ankle.mean(axis=0)) @ across >= 0
+    bottom = np.min(neutral[:, 1])
+    heights = np.full((len(frames), 2), np.inf)
+    for foot in range(2):
+        limit = bottom + 0.72 * (ankle[foot, 1] - bottom)
+        vertices = np.flatnonzero((side == foot) & (neutral[:, 1] < limit))
+        rows = np.flatnonzero(support[frames, foot])
+        if len(vertices) < 3 or not len(rows):
+            continue
+        z = skin.skin_m[frames[rows, None], vertices] @ transform[2]
+        # Use the third-lowest point so isolated mesh noise has little influence.
+        z = np.where(np.isfinite(z), z, np.inf)
+        heights[rows, foot] = np.partition(z, 2, axis=1)[:, 2]
+    lower_sole = heights.min(axis=1)
+    finite = lower_sole[np.isfinite(lower_sole)]
+    return float(np.median(finite)) if len(finite) else None
+
+
 def _moment(model, data):
     raw = np.asarray(data.actuator_moment)
     if raw.shape == (model.nu, model.nv):
@@ -298,6 +335,7 @@ def solve(
     labels = list(dict.fromkeys(lab for *_, lab in external if lab is not None))
     if ground and labels:
         raise ValueError("Use either measured or estimated ground reactions.")
+    floor_source = "provided" if floor_height_m is not None else None
     if ground:
         labels = ["right", "left"]
         foot_ids, foot_local = _foot_points(mj, calibration, data)
@@ -309,13 +347,18 @@ def solve(
         )
         if support.shape != (n, 2):
             raise ValueError("contact_mask is frame × [right, left].")
-        support = np.repeat(support, 4, axis=1)
+        if floor_height_m is None:
+            floor_height_m = _plantar_floor(fit, frames, support, transform)
+            if floor_height_m is not None:
+                floor_source = "skin_soles"
         if floor_height_m is None:
             _fk(mj, model, data, fit.qpos[frames[0]])
             targets = data.xpos[foot_ids, 2] + np.einsum(
                 "ij,ij->i", data.xmat[foot_ids, 6:9], foot_local
             )
             floor_height_m = float(targets.min())
+            floor_source = "model_contact_points"
+        support = np.repeat(support, 4, axis=1)
     muscle = np.flatnonzero(
         (model.actuator_gaintype == int(mj.mjtGain.mjGAIN_MUSCLE))
         & (model.actuator_biastype == int(mj.mjtBias.mjBIAS_MUSCLE))
@@ -446,6 +489,7 @@ def solve(
         if ground
         else ("measured" if labels else "none"),
         "floor_height_m": floor_height_m,
+        "floor_height_source": floor_source,
         "velocity_cutoff_hz": cutoff_hz,
         "wrist_frames_outside_template_range": fit.quality.get(
             "wrist_frames_outside_template_range", {}

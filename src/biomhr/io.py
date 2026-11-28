@@ -85,7 +85,9 @@ def load_trial(folder, *, restore_model=False):
             skin,
             mass_kg=mass,
             wrist_ranges_deg=fit.quality.get("wrist_ranges_deg"),
-            _legacy_head=not fit.quality.get("head_registration"),
+            _head_registration_version=fit.quality.get("head_registration", {}).get(
+                "version", 1
+            ),
             _scale_factors=fit.quality.get("scale_factors"),
         )
         if fit.qpos.shape[1] != calibration.model.nq:

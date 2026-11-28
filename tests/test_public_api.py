@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -167,6 +168,12 @@ def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
     assert np.nanmax(trial.get_tendon_forces().to_numpy()) > 0.0
     y = trial.get_grf()[["right.y", "left.y"]].sum(axis=1)
     np.testing.assert_allclose(y, 67.0 * 9.80665, rtol=0.01)
+    quality = trial.dynamics.quality
+    assert quality["floor_height_source"] == "skin_soles"
+    floor = quality["floor_height_m"]
+    assert floor == pytest.approx(trial.skin.skin_m[:, :, 1].min(), abs=1e-3)
+    transform = np.asarray(trial.skeleton.quality["input_to_z_up"])
+    np.testing.assert_allclose(trial.dynamics.ground_cop_m @ transform[2], floor)
     paths = trial.save(tmp_path)
     assert all(path.is_file() for path in paths.values())
     loaded = bio.load_trial(tmp_path, restore_model=True)
@@ -178,6 +185,22 @@ def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
     np.testing.assert_allclose(
         loaded.calibration.model.site_pos, trial.calibration.model.site_pos, atol=1e-7
     )
+
+
+def test_floor_uses_supported_soles(trial):
+    from biomhr._msk_dynamics import _plantar_floor
+
+    skin = trial.skin
+    points = skin.skin_m.copy()
+    left = skin.shape.vertices_m[:, 0] > 0
+    points[:, left, 1] += 0.07
+    points[0, :, 1] -= 0.25
+    fit = replace(trial.skeleton, _skin=replace(skin, skin_m=points))
+    frames = np.arange(len(trial.time_s))
+    support = np.broadcast_to([False, True], (len(frames), 2))
+    transform = np.asarray(trial.skeleton.quality["input_to_z_up"])
+    height = _plantar_floor(fit, frames, support, transform)
+    assert height == pytest.approx(points[1:, left, 1].min(), abs=1e-3)
 
 
 def test_notebook_displays(trial, tmp_path):
@@ -194,6 +217,22 @@ def test_notebook_displays(trial, tmp_path):
     assert fig.layout.legend.y < 0
     assert fig.layout.scene.camera.eye.y < 0
     assert '"displaylogo": false' in fig.to_html(include_plotlyjs=False)
+    floor = next(trace for trace in fig.data if trace.name == "Floor")
+    assert min(np.ptp(floor.x), np.ptp(floor.y)) >= 2.5
+    assert any(
+        trace.type == "scatter3d" and trace.legendgroup == "floor" for trace in fig.data
+    )
+
+    larger = trial.render_3d(
+        view="top",
+        floor_size_m=(3.5, 4.0),
+        floor_grid_m=None,
+        layers="bones",
+        show_grf=False,
+    )
+    floor = next(trace for trace in larger.data if trace.name == "Floor")
+    np.testing.assert_allclose([np.ptp(floor.x), np.ptp(floor.y)], [3.5, 4.0])
+    assert len(larger.data) == 2
 
     custom = trial.render_3d(
         view="left side",
@@ -282,9 +321,11 @@ def test_camera_presets_follow_the_capture_frame(trial):
 def test_head_skin_fit_and_shared_elbow_limit(native):
     mj = pytest.importorskip("mujoco")
     pytest.importorskip("myo_sim")
+    from scipy.spatial import cKDTree
+
     from biomhr._msk_direct import MHRTargets
+    from biomhr._msk_head import _meshes
     from biomhr._native.geometry import ExactSkinBVH
-    from biomhr.msk import _bone_vertices
     from biomhr.skin import _runtime
 
     r = _runtime()
@@ -294,6 +335,7 @@ def test_head_skin_fit_and_shared_elbow_limit(native):
     p[:5, r.param_names.index("neck_bend")] = np.linspace(0, 0.45, 5)
     p[:5, r.param_names.index("neck_lean")] = np.linspace(0, 0.22, 5)
     p[:5, r.param_names.index("head_twist")] = np.linspace(0, 0.35, 5)
+    p[:5, r.param_names.index("head_bend")] = np.linspace(0, 0.16, 5)
     raw = bio.skin_fit_pose(native.assign(model_parameters=list(p)), source="mhr")
     fitted = bio.fit_msk(raw, skeleton_options={"adjust_muscle_sites": False})
 
@@ -301,14 +343,23 @@ def test_head_skin_fit_and_shared_elbow_limit(native):
     assert cal.head_registration["neutral_skull_vertices_outside"] == 0
     assert cal.head_registration["neutral_cervical_vertices_outside"] == 0
     assert cal.head_registration["cervical_transverse_scale"] < 1
+    assert 0.95 < cal.head_registration["cervical_axial_scale"] < 1.23
     transform = np.asarray(fitted.skeleton.quality["input_to_z_up"])
     mhr = MHRTargets(fitted.skin)
     data = mj.MjData(cal.model)
+    base = (
+        mhr.point("c_neck")
+        + mhr.motion("c_spine3") @ cal.head_registration["neck_pivot_offset_m"]
+    )
+    apex = (
+        mhr.point("c_head")
+        + mhr.motion("c_head") @ cal.head_registration["head_pivot_offset_m"]
+    )
     for frame in (0, 4):
         data.qpos[:] = fitted.skeleton.qpos[frame]
         mj.mj_kinematics(cal.model, data)
         axis = data.body("head").xpos - data.body("neck").xpos
-        target = transform @ (mhr.point("c_head")[frame] - mhr.point("c_neck")[frame])
+        target = transform @ (apex[frame] - base[frame])
         assert (
             np.dot(axis, target) / (np.linalg.norm(axis) * np.linalg.norm(target))
             > 0.995
@@ -316,10 +367,18 @@ def test_head_skin_fit_and_shared_elbow_limit(native):
         skin = ExactSkinBVH(
             fitted.skin.skin_m[frame] @ transform.T, fitted.skin.skin_faces
         )
-        for body in ("head", "neck"):
-            bones = _bone_vertices(cal.model, data, cal.model.body(body).id)
-            _, _, _, inside = skin.query(bones)
-            assert inside.all()
+        meshes = {
+            cal.model.geom(int(i)).name: vertices
+            for body in ("torso", "neck", "head")
+            for i, vertices, _ in _meshes(mj, cal.model, data, cal.model.body(body).id)
+        }
+        for part in ("hat_skull", "hat_jaw", "hat_cervical"):
+            _, distance, _, inside = skin.query(meshes[part])
+            assert distance[~inside].max(initial=0) < 0.002
+        cervical = meshes["hat_cervical"]
+        for neighbor in ("torso_geom_12", "hat_skull"):
+            distance, _ = cKDTree(meshes[neighbor]).query(cervical)
+            assert np.partition(distance, 23)[23] < 0.009
 
     report = fitted.get_quality()["skeleton"]["joint_limit_sync"]
     assert report["frame_indices"] == [5, 6, 7]

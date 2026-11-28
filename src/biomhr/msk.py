@@ -509,8 +509,8 @@ def _scale_template(mj, spec, template, data, rig, scale_factors=None):
     return scale
 
 
-def _register_head(mj, spec, model, rig, scales, *, legacy):
-    """Put the neck and skull pivots on MHR in the same articulated model."""
+def _register_head(mj, spec, template, model, rig, scales, *, version):
+    """Register the neck and skull joints in the same articulated model."""
     data = mj.MjData(model)
     mj.mj_kinematics(model, data)
     torso, neck = (model.body(name).id for name in ("torso", "neck"))
@@ -521,17 +521,28 @@ def _register_head(mj, spec, model, rig, scales, *, legacy):
     mhr_shoulders = np.mean(
         rig.rest[[rig.index[f"{side}_uparm"] for side in "rl"]], axis=0
     )
-    mhr_neck = rig.rest[rig.index["c_neck"]]
-    mhr_head = rig.rest[rig.index["c_head"]]
+    mhr_neck = rig.rest[rig.index["c_neck"]].copy()
+    mhr_head = rig.rest[rig.index["c_head"]].copy()
+    neck_rotation = data.xmat[neck].reshape(3, 3)
+    registration = {}
+    if version != 1 and rig.fit.shape is not None:
+        from ._msk_head import register_surfaces
+
+        registration = register_surfaces(
+            mj,
+            spec,
+            model,
+            data,
+            rig,
+            scales,
+            reference=None if version == 2 else template,
+            shift=shoulders - _MHR_TO_MYO @ mhr_shoulders,
+        )
+        mhr_neck += registration.get("neck_pivot_offset_m", 0.0)
+        mhr_head += registration.get("head_pivot_offset_m", 0.0)
     spec.body("head_attach").pos[:] = R.T @ (
         shoulders - data.xpos[torso] + _MHR_TO_MYO @ (mhr_neck - mhr_shoulders)
     )
-    neck_rotation = data.xmat[neck].reshape(3, 3)
-    registration = {}
-    if not legacy and rig.fit.shape is not None:
-        from ._msk_head import register_surfaces
-
-        registration = register_surfaces(mj, spec, model, data, rig, scales)
     if not registration:
         z = _bone_vertices(model, data, neck)[:, 2].min() - data.xpos[neck, 2]
         neck_offset = neck_rotation.T @ np.array([0.0, 0.0, z])
@@ -581,7 +592,7 @@ def calibrate_msk(
     body_map=None,
     frame_offsets=None,
     wrist_ranges_deg=None,
-    _legacy_head=False,
+    _head_registration_version=None,
     _scale_factors=None,
 ):
     """Scale MyoFullBody once, or load a pre-scaled MJCF and its anatomical registration."""
@@ -595,7 +606,7 @@ def calibrate_msk(
         body_map,
         frame_offsets,
         wrist_ranges_deg,
-        legacy_head=_legacy_head,
+        head_registration_version=_head_registration_version,
         scale_factors=_scale_factors,
     )
 
@@ -609,7 +620,7 @@ def _calibrate(
     frame_offsets=None,
     wrist_ranges_deg=None,
     *,
-    legacy_head=False,
+    head_registration_version=None,
     scale_factors=None,
 ):
     if not isinstance(rig, (MHRTargets, SkeletonFit)):
@@ -664,7 +675,13 @@ def _calibrate(
     head_registration = {}
     if direct:
         head_registration = _register_head(
-            mj, spec, calibrated, rig, scales, legacy=legacy_head
+            mj,
+            spec,
+            template,
+            calibrated,
+            rig,
+            scales,
+            version=head_registration_version,
         )
         hand_rest = mj.MjData(calibrated)
         _fk(mj, calibrated, hand_rest, calibrated.qpos0)

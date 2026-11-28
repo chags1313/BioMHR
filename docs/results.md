@@ -35,11 +35,13 @@ the joint's model-specific axis and zero in radians. `get_model_coordinates()`
 returns scalar hinge angles in degrees and slides in metres. Use this output
 when working directly with the model's coordinates or joint moments.
 
-The direct fit registers the skull to the neutral head surface and sizes the
-cervical segment between the MHR neck and head pivots. During motion fitting,
-the segment follows the observed line between those pivots. See
-`trial.get_quality()["skeleton"]["head_registration"]` for neutral containment
-counts and scale factors.
+The direct fit registers the skull to the neutral head surface and uses
+the MyoFullBody joint surfaces at T1 and the skull base to place the cervical
+segment. It shares the adjustment between the skull position and the upper
+thoracic vertebrae to preserve cervical proportions. The fitted junctions
+follow the MHR neck and head motion. See
+`trial.get_quality()["skeleton"]["head_registration"]` for the registration
+offsets, scale factors, and neutral containment counts.
 
 BioMHR fits the skeleton within the calibrated Myo model's joint bounds.
 When a mapped native MHR driver pushes past one of those bounds, the fit
@@ -131,12 +133,18 @@ All three renderers accept `show_grf` and `show_floor`. GRF arrows begin at
 the centre of pressure. Their length in metres equals the force in newtons
 multiplied by `grf_scale` (default `0.001`). Pass `floor_height_m` to place
 a floor at a known world-up height, including for a kinematics-only trial.
-Standing dynamics supplies a floor height automatically. You can also record
-the measured floor height with `dynamics_options={"floor_height_m": height}`.
+Standing dynamics estimates the height from the sole skin of supported feet.
+You can also record a measured height with
+`dynamics_options={"floor_height_m": height}`.
+
+The floor spans at least 2.5 m along both horizontal axes by default and
+has a 25 cm grid. Set `floor_size_m` to a number for a square or an `(X, Y)`
+pair in the render world. Set `floor_grid_m` to change the spacing, or
+`floor_grid_m=None` to hide the lines.
 
 Use `background_color` and `colors` to set CSS colours or RGB triples in
 `[0, 1]`. Layer keys are `skin`, `bones`, `muscles`, `muscles_active`,
-`muscles_unavailable`, and `floor`. Use `grf` for all force arrows or
+`muscles_unavailable`, `floor`, and `floor_grid`. Use `grf` for all force arrows or
 `grf_<ground label>` for individual contacts. Set `legend_labels` on
 `render_3d()` to rename entries. PNG and MP4 have no legend or text overlay.
 

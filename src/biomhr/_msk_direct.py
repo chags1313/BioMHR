@@ -218,19 +218,31 @@ class MHRTargets:
                     origins[name] = ankle + R @ shift
                 elif part == "toes":
                     origins[name] = ball.copy()
-        for name, node in [("head", "c_head"), ("neck", "c_neck")]:
+        head_registration = calibration.head_registration
+        neck_point, head_point = self.point("c_neck"), self.point("c_head")
+        neck_axis = self.direction("c_neck", "c_head")
+        if head_registration.get("version", 0) >= 3:
+            base_offset = np.asarray(head_registration["neck_pivot_offset_m"])
+            head_offset = np.asarray(head_registration["head_pivot_offset_m"])
+            neck_point = neck_point + self.motion("c_spine3") @ base_offset
+            head_point = head_point + self.motion("c_head") @ head_offset
+            neck_axis += head_offset - base_offset
+        for name, node, position in (
+            ("head", "c_head", head_point),
+            ("neck", "c_neck", neck_point),
+        ):
             if name in ids:
                 motion = self.motion(node)
-                if name == "neck" and calibration.head_registration:
-                    axis = self.direction("c_neck", "c_head")
-                    actual = self.point("c_head") - self.point("c_neck")
+                if name == "neck" and head_registration:
+                    actual = head_point - neck_point
                     usable = np.isfinite(motion).all(axis=(1, 2)) & np.isfinite(
                         actual
                     ).all(axis=1)
                     usable &= np.linalg.norm(actual, axis=1) > 1e-6
-                    measured = motion[usable] @ axis
+                    measured = motion[usable] @ neck_axis
                     motion[usable] = _align(measured, actual[usable]) @ motion[usable]
                 set_target(name, node, np.eye(3), motion)
+                origins[name] = position
         return SkeletonFit(
             self.time_s,
             np.empty((len(self.time_s), 0, 3)),
