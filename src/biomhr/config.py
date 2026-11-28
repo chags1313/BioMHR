@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 
 _MHR_URL = "https://github.com/facebookresearch/MHR/releases/download/v1.0.1/assets.zip"
-_MHR_SHA256 = "352e271a6c42729c68554ceaea0c955e966970160c31e35506d782dc0f7377bc"
+_MHR_SHA256 = "352e271a6c42729c68554ceaea0c955e866970160c31e35506d782dc0f7377bc"
 
 
 @dataclass
