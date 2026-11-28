@@ -230,7 +230,7 @@ def solve(
             "Call fit_msk with the original rig to recover the live dynamics model."
         )
     if ground not in (None, "standing") or (
-        ground is None and (contact_mask is not None or floor_height_m is not None)
+        ground is None and contact_mask is not None
     ):
         raise ValueError('Use ground="standing" to estimate planar ground reactions.')
     choices = [

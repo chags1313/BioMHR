@@ -127,6 +127,9 @@ trial = bio.fit_msk(marker_df, mass_kg=72.0, ground=[support],
                     compute="dynamics")
 ```
 
+With measured wrenches, `dynamics_options={"floor_height_m": height}`
+records the floor for rendering.
+
 Use `ground="none"` for an unsupported trial. For a held object, supply
 `AttachedMass` in `loads` to include weight and translational inertia.
 `center_m` is the object's centre in the named body frame. With an anatomical

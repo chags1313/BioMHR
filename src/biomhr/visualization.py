@@ -14,6 +14,19 @@ from ._msk_paths import (
     tendon_sites,
 )
 from ._msk_render import _remove_torso_emblem, render
+from ._render_scene import (
+    camera_angles,
+    css,
+    floor_bounds,
+    force_color,
+    force_label,
+    ground_vectors,
+    muscle_colors,
+    plotly_camera,
+    render_colors,
+    render_labels,
+    with_force_bounds,
+)
 from .msk import MSKAnalysis, _mujoco
 
 
@@ -21,17 +34,16 @@ _LAYERS = ("skin", "skeleton", "muscles")
 
 
 def _layers(layers):
-    selected = set(layers)
+    if isinstance(layers, str):
+        layers = (layers,)
+    selected = {"skeleton" if name == "bones" else name for name in layers}
     if not selected or selected - set(_LAYERS):
-        raise ValueError("Choose from skin, skeleton, and muscles.")
+        raise ValueError("Choose from skin, bones, and muscles.")
     return selected
 
 
 def _activation(trial, mj, model):
-    if (
-        trial.dynamics is not None
-        and trial.dynamics.quality["recruitment"] != "disabled"
-    ):
+    if trial.dynamics is not None:
         return trial.dynamics
     names, _ = muscle_tendons(mj, model)
     return SimpleNamespace(
@@ -51,14 +63,74 @@ def _frame(trial, frame):
     return frame
 
 
-def render_3d(trial, *, frame=0, layers=_LAYERS, skin_opacity=0.25):
-    """Return an interactive Plotly scene for one frame."""
-    import plotly.graph_objects as go
+def _force_traces(fig, forces, frame, palette, labels, scale):
+    keys, bases, tips, valid = forces
+    for k in np.flatnonzero(valid[frame]):
+        base, tip = bases[frame, k], tips[frame, k]
+        delta = tip - base
+        length = np.linalg.norm(delta)
+        cone = delta * min(0.28, 0.06 / length)
+        trace_color = css(force_color(keys[k], palette))
+        name = force_label(keys[k], labels)
+        group = f"grf_{keys[k]}"
+        x, y, z = np.stack((base, tip - 0.6 * cone)).T
+        fig.add_scatter3d(
+            x=x,
+            y=y,
+            z=z,
+            mode="lines",
+            line={"color": trace_color, "width": 6},
+            name=name,
+            legendgroup=group,
+            hovertemplate=f"{length / scale:.1f} N<extra>{name}</extra>",
+        )
+        fig.add_cone(
+            x=[tip[0]],
+            y=[tip[1]],
+            z=[tip[2]],
+            u=[cone[0]],
+            v=[cone[1]],
+            w=[cone[2]],
+            anchor="tip",
+            sizemode="raw",
+            sizeref=1,
+            colorscale=[[0, trace_color], [1, trace_color]],
+            showscale=False,
+            showlegend=False,
+            legendgroup=group,
+            hoverinfo="skip",
+        )
+
+
+def render_3d(
+    trial,
+    *,
+    frame=0,
+    layers=_LAYERS,
+    skin_opacity=0.25,
+    min_activation=0.0,
+    view="camera",
+    azimuth=None,
+    elevation=None,
+    background_color=None,
+    colors=None,
+    legend_labels=None,
+    show_grf=True,
+    grf_scale=0.001,
+    show_floor=None,
+    floor_height_m=None,
+):
+    """Return an interactive Plotly view of the fitted trial at one frame."""
+    from ._plotly import Figure
 
     requested = _layers(layers)
-    if not 0 <= skin_opacity <= 1:
-        raise ValueError("skin_opacity must be between zero and one.")
+    if not (0 <= skin_opacity <= 1 and 0 <= min_activation <= 1):
+        raise ValueError(
+            "Skin opacity and minimum activation must be between zero and one."
+        )
     frame = _frame(trial, frame)
+    palette = render_colors(background_color, colors)
+    labels = render_labels(legend_labels)
     mj = _mujoco()
     model = trial._live_model()
     if "skeleton" in requested:
@@ -72,29 +144,37 @@ def render_3d(trial, *, frame=0, layers=_LAYERS, skin_opacity=0.25):
     skin = trial.skin.skin_m[frame] @ transform.T
     if "skin" in requested and not len(skin):
         raise ValueError("This trial needs a fitted skin surface to render that layer.")
-    fig = go.Figure()
+    fig = Figure()
+    positions = (
+        np.stack([v[frame] for v in trial.skeleton.body_origins_m.values()])
+        @ transform.T
+    )
+    low, high = positions.min(axis=0), positions.max(axis=0)
 
-    def mesh(points, faces, name, color, opacity=1.0):
+    def mesh(points, faces, layer, opacity=1.0):
+        nonlocal low, high
+        low, high = (
+            np.minimum(low, points.min(axis=0)),
+            np.maximum(high, points.max(axis=0)),
+        )
         x, y, z = points.T
         i, j, k = faces.T
-        fig.add_trace(
-            go.Mesh3d(
-                x=x,
-                y=y,
-                z=z,
-                i=i,
-                j=j,
-                k=k,
-                name=name,
-                color=color,
-                hoverinfo="skip",
-                opacity=opacity,
-                showlegend=True,
-            )
+        fig.add_mesh3d(
+            x=x,
+            y=y,
+            z=z,
+            i=i,
+            j=j,
+            k=k,
+            name=labels[layer],
+            color=css(palette[layer]),
+            hoverinfo="skip",
+            opacity=opacity,
+            showlegend=True,
         )
 
     if "skin" in requested:
-        mesh(skin, trial.skin.skin_faces, "Skin", "#a6c9db", skin_opacity)
+        mesh(skin, trial.skin.skin_faces, "skin", skin_opacity)
     if "skeleton" in requested:
         vertices, faces, offset = [], [], 0
         for geom in np.flatnonzero(
@@ -111,7 +191,7 @@ def render_3d(trial, *, frame=0, layers=_LAYERS, skin_opacity=0.25):
             faces.append(model.mesh_face[j : j + m] + offset)
             offset += len(v)
         if vertices:
-            mesh(np.concatenate(vertices), np.concatenate(faces), "Skeleton", "#f0e7d2")
+            mesh(np.concatenate(vertices), np.concatenate(faces), "bones")
     if "muscles" in requested:
         dyn = _activation(trial, mj, model)
         acts = np.array(
@@ -126,45 +206,70 @@ def render_3d(trial, *, frame=0, layers=_LAYERS, skin_opacity=0.25):
             chosen, spans = clipper.clip(skin, lines)
             lines, index = contained_segments(lines, chosen, spans), index[chosen]
         active = dyn.activation[frame, index]
+        visible = (active >= min_activation) | (
+            ~np.isfinite(active) & (min_activation == 0)
+        )
         levels = np.rint(np.nan_to_num(active, nan=-1.0) * 8).astype(int)
-        for step in (-8, *range(9)):
-            selected = lines[levels == step]
-            if len(selected) == 0:
-                continue
-            a = (max(step, 0) / 8) ** 0.55
-            color = (
-                [0.51, 0.55, 0.60]
-                if step < 0
-                else [0.16 + 0.84 * a, 0.32 + 0.37 * a, 0.72 - 0.54 * a]
-            )
-            rgb = np.rint(255 * np.array(color)).astype(int)
+        shown = False
+        for step in np.unique(levels[visible]):
+            selected = lines[(levels == step) & visible]
+            color = muscle_colors(np.nan if step < 0 else step / 8, palette)
             xyz = np.concatenate(
                 (selected, np.full((len(selected), 1, 3), np.nan)), axis=1
             ).reshape(-1, 3)
-            fig.add_trace(
-                go.Scatter3d(
-                    x=xyz[:, 0],
-                    y=xyz[:, 1],
-                    z=xyz[:, 2],
-                    mode="lines",
-                    line={"color": f"rgb({rgb[0]},{rgb[1]},{rgb[2]})", "width": 3},
-                    name="Muscles",
-                    legendgroup="muscles",
-                    showlegend=not any(t.name == "Muscles" for t in fig.data),
-                    hoverinfo="skip",
-                )
+            fig.add_scatter3d(
+                x=xyz[:, 0],
+                y=xyz[:, 1],
+                z=xyz[:, 2],
+                mode="lines",
+                line={"color": css(color), "width": 3},
+                name=labels["muscles"],
+                legendgroup="muscles",
+                showlegend=not shown,
+                hoverinfo="skip",
             )
+            shown = True
+
+    floor_height, forces = ground_vectors(
+        trial.dynamics, transform, show_grf, show_floor, floor_height_m, grf_scale
+    )
+    if forces is not None:
+        low, high = with_force_bounds(low, high, forces, [frame])
+        _force_traces(fig, forces, frame, palette, labels, grf_scale)
+    if floor_height is not None:
+        mesh(
+            floor_bounds(low, high, floor_height),
+            np.array([[0, 1, 2], [0, 2, 3]]),
+            "floor",
+            0.62,
+        )
+
+    _, bearing, pitch = camera_angles(
+        trial.skeleton, view, (low + high) / 2, frame, azimuth, elevation
+    )
+    background = css(palette["background"])
+    foreground = "#233142" if np.mean(palette["background"]) > 0.6 else "#e7edf5"
     fig.update_layout(
         template="plotly_dark",
-        margin={"l": 0, "r": 0, "t": 0, "b": 0},
-        paper_bgcolor="#141921",
-        legend={"groupclick": "togglegroup"},
+        margin={"l": 0, "r": 0, "t": 4, "b": 62},
+        paper_bgcolor=background,
+        font={"color": foreground},
+        legend={
+            "orientation": "h",
+            "x": 0.5,
+            "xanchor": "center",
+            "y": -0.04,
+            "yanchor": "top",
+            "groupclick": "togglegroup",
+            "bgcolor": background,
+        },
         scene={
             "aspectmode": "data",
+            "bgcolor": background,
             "xaxis": {"visible": False},
             "yaxis": {"visible": False},
             "zaxis": {"visible": False},
-            "camera": {"eye": {"x": 0.26, "y": -2.8, "z": 0.28}},
+            "camera": plotly_camera(bearing, pitch, 2.45),
         },
     )
     return fig

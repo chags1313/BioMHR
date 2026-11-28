@@ -159,6 +159,7 @@ class MSKModel:
     wrist_reference_ranges: dict = field(default_factory=dict)
     mass_supplied: bool = False
     muscle_site_calibration: dict = field(default_factory=dict)
+    head_registration: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -352,8 +353,8 @@ def _scale_geometry(mj, spec, body, factor, meshes):
         geom.meshname = meshes[key]
 
 
-def _scale_template(mj, spec, template, data, rig):
-    """Uniform regional scaling of the published body, wrap and inertial geometry."""
+def _regional_scales(template, data, rig):
+    """Measure the segment scale ratios used by the participant model."""
     scale = {}
     for side in "rl":
         for region, pair in _LINKS.items():
@@ -376,11 +377,6 @@ def _scale_template(mj, spec, template, data, rig):
     if not scale or not all(0.5 <= x <= 1.6 for x in scale.values()):
         raise ValueError("Use a metric whole-body rig with valid segment lengths.")
     scale["torso"] = float(np.median(list(scale.values())))
-    regional = {
-        f"{pair[0]}_{s}": f"{region}_{s}"
-        for s in "rl"
-        for region, pair in _LINKS.items()
-    }
     if isinstance(rig, MHRTargets):
 
         def pair(part):
@@ -426,9 +422,6 @@ def _scale_template(mj, spec, template, data, rig):
                 1.6,
             )
         )
-        regional.update(
-            pelvis="pelvis", Arm_attachment="shoulder_girdle", head="head", neck="neck"
-        )
         for side in "rl":
             heel, toes = [
                 template.body(f"{part}_{side}").id for part in ("calcn", "toes")
@@ -448,9 +441,6 @@ def _scale_template(mj, spec, template, data, rig):
                 np.clip((length - toe_ratio * tip) / -rear, 0.5, 1.6)
             )
             scale.update({f"foot_{side}": hindfoot_ratio, f"toes_{side}": toe_ratio})
-            regional.update(
-                {f"talus_{side}": f"foot_{side}", f"toes_{side}": f"toes_{side}"}
-            )
             wrist, mcp, distal = [
                 template.body(f"{p}_{side}").id
                 for p in ("lunate", "3proxph", "distph3")
@@ -464,7 +454,33 @@ def _scale_template(mj, spec, template, data, rig):
                 rig.direction(f"{side}_wrist", f"{side}_middle_null")
             )
             scale[f"hand_{side}"] = float(np.clip(observed / length, 0.5, 1.6))
-            regional[f"lunate_{side}"] = f"hand_{side}"
+    return scale
+
+
+def _scale_template(mj, spec, template, data, rig, scale_factors=None):
+    """Apply the saved regional scale factors or calibrate them from motion."""
+    scale = (
+        _regional_scales(template, data, rig)
+        if scale_factors is None
+        else dict(scale_factors)
+    )
+    regional = {
+        f"{pair[0]}_{s}": f"{region}_{s}"
+        for s in "rl"
+        for region, pair in _LINKS.items()
+    }
+    if isinstance(rig, MHRTargets):
+        regional.update(
+            pelvis="pelvis", Arm_attachment="shoulder_girdle", head="head", neck="neck"
+        )
+        for side in "rl":
+            regional.update(
+                {
+                    f"talus_{side}": f"foot_{side}",
+                    f"toes_{side}": f"toes_{side}",
+                    f"lunate_{side}": f"hand_{side}",
+                }
+            )
     sizes = {"world": 1.0}
     meshes = {}
     for body in spec.bodies:
@@ -493,7 +509,7 @@ def _scale_template(mj, spec, template, data, rig):
     return scale
 
 
-def _register_head(mj, spec, model, rig):
+def _register_head(mj, spec, model, rig, scales, *, legacy):
     """Put the neck and skull pivots on MHR in the same articulated model."""
     data = mj.MjData(model)
     mj.mj_kinematics(model, data)
@@ -511,10 +527,16 @@ def _register_head(mj, spec, model, rig):
         shoulders - data.xpos[torso] + _MHR_TO_MYO @ (mhr_neck - mhr_shoulders)
     )
     neck_rotation = data.xmat[neck].reshape(3, 3)
-    z = _bone_vertices(model, data, neck)[:, 2].min() - data.xpos[neck, 2]
-    neck_offset = neck_rotation.T @ np.array([0.0, 0.0, z])
-    for geom in spec.body("neck").geoms:
-        geom.pos[:] -= neck_offset
+    registration = {}
+    if not legacy and rig.fit.shape is not None:
+        from ._msk_head import register_surfaces
+
+        registration = register_surfaces(mj, spec, model, data, rig, scales)
+    if not registration:
+        z = _bone_vertices(model, data, neck)[:, 2].min() - data.xpos[neck, 2]
+        neck_offset = neck_rotation.T @ np.array([0.0, 0.0, z])
+        for geom in spec.body("neck").geoms:
+            geom.pos[:] -= neck_offset
     spec.body("head").pos[:] = neck_rotation.T @ _MHR_TO_MYO @ (mhr_head - mhr_neck)
     for name in ("neck", "head"):
         body = spec.body(name)
@@ -526,6 +548,7 @@ def _register_head(mj, spec, model, rig):
                 limited=True,
                 range=np.radians([-40.0, 40.0]),
             )
+    return registration
 
 
 def _atlas_offsets(model, data, mapping):
@@ -558,12 +581,22 @@ def calibrate_msk(
     body_map=None,
     frame_offsets=None,
     wrist_ranges_deg=None,
+    _legacy_head=False,
+    _scale_factors=None,
 ):
     """Scale MyoFullBody once, or load a pre-scaled MJCF and its anatomical registration."""
     mj = _mujoco()
     rig = MHRTargets(rig) if isinstance(rig, SkinFit) else rig
     return _calibrate(
-        mj, rig, mass_kg, model, body_map, frame_offsets, wrist_ranges_deg
+        mj,
+        rig,
+        mass_kg,
+        model,
+        body_map,
+        frame_offsets,
+        wrist_ranges_deg,
+        legacy_head=_legacy_head,
+        scale_factors=_scale_factors,
     )
 
 
@@ -575,6 +608,9 @@ def _calibrate(
     body_map=None,
     frame_offsets=None,
     wrist_ranges_deg=None,
+    *,
+    legacy_head=False,
+    scale_factors=None,
 ):
     if not isinstance(rig, (MHRTargets, SkeletonFit)):
         raise TypeError("Pass a BioMHR SkinFit or SkeletonFit.")
@@ -619,12 +655,17 @@ def _calibrate(
     template = spec.compile()
     data = mj.MjData(template)
     _fk(mj, template, data, template.qpos0)
-    scales = {} if custom else _scale_template(mj, spec, template, data, rig)
+    scales = (
+        {} if custom else _scale_template(mj, spec, template, data, rig, scale_factors)
+    )
     calibrated = spec.compile() if scales else template
     digits = ()
     wrist_reference = {}
+    head_registration = {}
     if direct:
-        _register_head(mj, spec, calibrated, rig)
+        head_registration = _register_head(
+            mj, spec, calibrated, rig, scales, legacy=legacy_head
+        )
         hand_rest = mj.MjData(calibrated)
         _fk(mj, calibrated, hand_rest, calibrated.qpos0)
         meshes = {}
@@ -718,6 +759,7 @@ def _calibrate(
         digits,
         wrist_reference,
         mass_supplied=mass_supplied,
+        head_registration=head_registration,
     )
 
 
@@ -761,6 +803,35 @@ def _skin_targets(calibration, rig, skin, transform, weight):
             (calibration.model.body(calibration.body_map[name]).id, native, data)
         )
     return targets
+
+
+def _elbow_seeds(model, data, ids, names, targets, valid):
+    """Choose the reachable hinge branch from the upper-arm and forearm targets."""
+    rotations = data.xmat.reshape(-1, 3, 3)
+    body_index = {name: i for i, name in enumerate(names)}
+    seeds = []
+    for side in "rl":
+        upper = body_index.get(f"humerus_{side}")
+        forearm = body_index.get(f"ulna_{side}")
+        if upper is None or forearm is None:
+            continue
+        have = valid & np.isfinite(targets[:, [upper, forearm]]).all(axis=(1, 2, 3))
+        if not have.any():
+            continue
+        joint = model.joint(f"elbow_flexion_{side}")
+        address = joint.qposadr[0]
+        parent, child = rotations[ids[upper]], rotations[ids[forearm]]
+        axis = parent.T @ data.xaxis[joint.id]
+        rest = parent.T @ child
+        relative = targets[have, upper].transpose(0, 2, 1) @ targets[have, forearm]
+        q = Rotation.from_matrix(relative @ rest.T).as_quat()
+        angle = data.qpos[address] + 2 * np.arctan2(q[:, :3] @ axis, q[:, 3])
+        center = joint.range.mean()
+        angle = center + (angle - center + np.pi) % (2 * np.pi) - np.pi
+        values = np.full(len(targets), np.nan)
+        values[have] = np.clip(angle, *joint.range)
+        seeds.append((address, values))
+    return seeds
 
 
 def _pose_frame(
@@ -916,6 +987,9 @@ def fit_msk(
                 position_weight[i] = 2.5 if custom_range else 1.5
             elif name.startswith(("ulna_", "radius_")):
                 orientation_weight[i] = 0.041
+            elif name in ("neck", "head") and calibration.head_registration:
+                position_weight[i] = 2.0
+                orientation_weight[i] = 0.22 if name == "neck" else 0.19
     valid = (
         np.asarray(rig.valid, bool)
         & np.isfinite(pos[:, 0]).all(axis=1)
@@ -926,7 +1000,9 @@ def fit_msk(
             "No valid frames with a tracked pelvis position and orientation."
         )
     digit_poses, digit_indices, digit_quality = None, [], {}
+    elbow_seeds = []
     if direct:
+        elbow_seeds = _elbow_seeds(model, data, ids, names, rot, valid)
         digit_poses, digit_indices, digit_quality = fit_digits(
             mj, model, mj.MjData(model), mhr, calibration.digits, valid
         )
@@ -942,6 +1018,9 @@ def fit_msk(
         pose = poses[i - 1].copy() if warm else rest.copy()
         if len(digit_indices):
             pose[digit_indices] = digit_poses[i, digit_indices]
+        for address, values in elbow_seeds:
+            if abs(values[i] - pose[address]) > np.pi / 4:
+                pose[address] = values[i]
         if not warm:
             pose[3:7] = Rotation.from_matrix(rot[i, 0] @ root_to_pelvis.T).as_quat()[
                 [3, 0, 1, 2]
@@ -1018,6 +1097,7 @@ def fit_msk(
         if direct
         else "anatomical frames and origins",
         "direct_mhr": direct,
+        "head_registration": calibration.head_registration,
         "digit_tracking": digit_quality,
         "muscle_site_calibration": calibration.muscle_site_calibration,
         "calibration_mass_kg": calibration.mass_kg,

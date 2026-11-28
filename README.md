@@ -82,12 +82,17 @@ trial.render_image(frame=0)
 ```
 
 ```python
-trial.render_video(save=True, filename="trial.mp4")
+trial.render_video(view="left_oblique", save=True, filename="trial.mp4")
 ```
 
-The renders show the skin, bones, and muscle paths without text overlays.
-Use `layers=("skeleton", "muscles")` to show specific layers. Muscle colour
-tracks activation across the clip. Grey paths have unavailable activations.
+The renders default to the capture-camera view and show the skin, bones, and
+muscle paths. Ground reaction force arrows appear when the trial includes
+ground wrenches. A floor appears when its height is available. Use
+`layers=("bones", "muscles")` to select body layers. Muscle colour tracks
+activation across the clip. Grey paths have unavailable activations.
+
+See [visualization options](docs/results.md#visualization) for view presets,
+custom angles, colours, and legend names.
 
 ```python
 trial.save("results/subject_trial")

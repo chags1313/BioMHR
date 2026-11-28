@@ -60,13 +60,15 @@ jobs:
         with:
           name: distributions
           path: dist
-      - name: Publish v0.1.0
+      - name: Publish v0.2.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          wheel=dist/biomhr-0.1.0-py3-none-any.whl
-          source=dist/biomhr-0.1.0.tar.gz
-          if test -f "$wheel" && test -f "$source" && ! gh release view v0.1.0 >/dev/null 2>&1; then
-            gh release create v0.1.0 "$wheel" "$source" --target "$GITHUB_SHA" \
-              --title "BioMHR 0.1.0" --notes-file docs/release-0.1.0.md
+          wheel=dist/biomhr-0.2.0-py3-none-any.whl
+          source=dist/biomhr-0.2.0.tar.gz
+          test -f "$wheel"
+          test -f "$source"
+          if ! gh release view v0.2.0 >/dev/null 2>&1; then
+            gh release create v0.2.0 "$wheel" "$source" --target "$GITHUB_SHA" \
+              --title "BioMHR 0.2.0" --notes-file docs/release-0.2.0.md
           fi

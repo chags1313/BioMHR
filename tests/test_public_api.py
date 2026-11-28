@@ -1,4 +1,5 @@
 import os
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -182,13 +183,151 @@ def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
 def test_notebook_displays(trial, tmp_path):
     pytest.importorskip("plotly")
     fig = trial.render_3d()
-    assert {obj.name for obj in fig.data} == {"Skin", "Skeleton", "Muscles"}
+    assert {obj.name for obj in fig.data if obj.showlegend is not False} == {
+        "Skin",
+        "Bones",
+        "Muscles",
+        "Floor",
+        "GRF · right",
+        "GRF · left",
+    }
+    assert fig.layout.legend.y < 0
+    assert fig.layout.scene.camera.eye.y < 0
+    assert '"displaylogo": false' in fig.to_html(include_plotlyjs=False)
+
+    custom = trial.render_3d(
+        view="left side",
+        layers=("bones",),
+        show_grf=False,
+        show_floor=False,
+        background_color="#e6eef6",
+        colors={"bones": "navy"},
+        legend_labels={"bones": "MyoFullBody"},
+    )
+    assert custom.layout.scene.camera.eye.x > 2.0
+    assert len(custom.data) == 1
+    assert custom.data[0].name == "MyoFullBody"
+    assert custom.data[0].color == "rgb(0,0,128)"
+    assert custom.layout.paper_bgcolor == "rgb(230,238,246)"
+
+    transform = np.asarray(trial.skeleton.quality["input_to_z_up"])
+    expected_tips = (
+        trial.dynamics.ground_cop_m[0] + 0.001 * trial.dynamics.ground_force_n[0]
+    ) @ transform.T
+    tips = [[obj.x[0], obj.y[0], obj.z[0]] for obj in fig.data if obj.type == "cone"]
+    np.testing.assert_allclose(tips, expected_tips)
     if not os.environ.get("MUJOCO_GL"):
         pytest.skip("Set MUJOCO_GL to enable offscreen image and video tests.")
     pytest.importorskip("IPython")
     video_path = tmp_path / "trial.mp4"
-    image = trial.render_image(size=256)
-    video = trial.render_video(size=256, save=True, filename=video_path)
+    image = trial.render_image(size=256, view="frontal", background_color="#dce8f4")
+    video = trial.render_video(size=256, view="rotate", save=True, filename=video_path)
     assert image.data.startswith(b"\x89PNG") and image._repr_png_()
     assert "<video" in video._repr_html_()
     assert video_path.read_bytes()[4:8] == b"ftyp"
+    from PIL import Image
+
+    rendered = Image.open(BytesIO(image.data))
+    np.testing.assert_allclose(rendered.getpixel((0, 0)), [220, 232, 244], atol=2)
+    no_grf = trial.render_image(
+        size=256, view="frontal", background_color="#dce8f4", show_grf=False
+    )
+    without_grf = Image.open(BytesIO(no_grf.data))
+    changed = np.any(np.asarray(rendered) != np.asarray(without_grf), axis=2)
+    assert np.count_nonzero(changed) > 20
+
+
+def test_signal_plot_styling(trial, monkeypatch):
+    pytest.importorskip("plotly")
+    import plotly.io as pio
+
+    name = "r_shoulder_abduction"
+    default = trial.plot(trial.get_joint_angles(), names=[name])
+    assert default.layout.plot_bgcolor == "rgb(242,244,247)"
+    fig = trial.plot(
+        trial.get_joint_angles(),
+        names=[name],
+        background_color="#e8ebf0",
+        colors={name: "teal"},
+        legend_labels={name: "Right abduction"},
+    )
+    assert fig.layout.plot_bgcolor == "rgb(232,235,240)"
+    assert fig.layout.showlegend
+    assert fig.data[0].line.color == "rgb(0,128,128)"
+    assert fig.data[0].name == "Right abduction"
+    monkeypatch.setattr(pio, "show", lambda fig, **kwargs: kwargs.get("config"))
+    assert fig.show()["displaylogo"] is False
+
+
+def test_camera_presets_follow_the_capture_frame(trial):
+    from biomhr._render_scene import camera_angles, plotly_camera
+
+    fit = trial.skeleton
+    view = lambda name: np.array(
+        list(
+            plotly_camera(*camera_angles(fit, name, np.zeros(3), 0)[1:], 1.0)[
+                "eye"
+            ].values()
+        )
+    )
+    np.testing.assert_allclose(view("camera"), [0, -1, 0], atol=1e-8)
+    assert view("frontal")[1] < -0.95
+    assert view("back")[1] > 0.95
+    assert view("left_oblique")[0] > 0.5 and view("left_oblique")[1] < -0.5
+    assert view("right_oblique")[0] < -0.5 and view("right_oblique")[1] < -0.5
+    assert view("right")[0] < -0.95
+    np.testing.assert_allclose(view("top"), [0, 0, 1], atol=1e-8)
+
+
+def test_head_skin_fit_and_shared_elbow_limit(native):
+    mj = pytest.importorskip("mujoco")
+    pytest.importorskip("myo_sim")
+    from biomhr._msk_direct import MHRTargets
+    from biomhr._native.geometry import ExactSkinBVH
+    from biomhr.msk import _bone_vertices
+    from biomhr.skin import _runtime
+
+    r = _runtime()
+    p = np.stack(native.model_parameters)
+    elbow = r.param_names.index("r_elbow_bend")
+    p[-3:, elbow] = [-0.75, 2.65, 2.95]
+    p[:5, r.param_names.index("neck_bend")] = np.linspace(0, 0.45, 5)
+    p[:5, r.param_names.index("neck_lean")] = np.linspace(0, 0.22, 5)
+    p[:5, r.param_names.index("head_twist")] = np.linspace(0, 0.35, 5)
+    raw = bio.skin_fit_pose(native.assign(model_parameters=list(p)), source="mhr")
+    fitted = bio.fit_msk(raw, skeleton_options={"adjust_muscle_sites": False})
+
+    cal = fitted.calibration
+    assert cal.head_registration["neutral_skull_vertices_outside"] == 0
+    assert cal.head_registration["neutral_cervical_vertices_outside"] == 0
+    assert cal.head_registration["cervical_transverse_scale"] < 1
+    transform = np.asarray(fitted.skeleton.quality["input_to_z_up"])
+    mhr = MHRTargets(fitted.skin)
+    data = mj.MjData(cal.model)
+    for frame in (0, 4):
+        data.qpos[:] = fitted.skeleton.qpos[frame]
+        mj.mj_kinematics(cal.model, data)
+        axis = data.body("head").xpos - data.body("neck").xpos
+        target = transform @ (mhr.point("c_head")[frame] - mhr.point("c_neck")[frame])
+        assert (
+            np.dot(axis, target) / (np.linalg.norm(axis) * np.linalg.norm(target))
+            > 0.995
+        )
+        skin = ExactSkinBVH(
+            fitted.skin.skin_m[frame] @ transform.T, fitted.skin.skin_faces
+        )
+        for body in ("head", "neck"):
+            bones = _bone_vertices(cal.model, data, cal.model.body(body).id)
+            _, _, _, inside = skin.query(bones)
+            assert inside.all()
+
+    report = fitted.get_quality()["skeleton"]["joint_limit_sync"]
+    assert report["frame_indices"] == [5, 6, 7]
+    assert report["remaining_limit_frames"] == []
+    assert fitted.skin.native_parameters[5, elbow] > -0.75
+    assert (fitted.skin.native_parameters[-2:, elbow] < 2).all()
+    np.testing.assert_array_equal(fitted.skin.skin_m[:5], raw.skin_m[:5])
+    assert fitted.skeleton._skin is fitted.skin
+    degrees = fitted.get_model_coordinates().elbow_flexion_r
+    low, high = np.degrees(cal.model.joint("elbow_flexion_r").range)
+    assert degrees.between(low, high).all()

@@ -20,6 +20,15 @@ from ._msk_paths import (
     tendon_sites,
 )
 from .msk import MSKAnalysis, _mujoco
+from ._render_scene import (
+    camera_angles,
+    floor_bounds,
+    force_color,
+    ground_vectors,
+    muscle_colors,
+    render_colors,
+    with_force_bounds,
+)
 
 
 @lru_cache(maxsize=1)
@@ -121,14 +130,14 @@ def _update_surface(scene, index, vertices, faces):
     scene.skinnormal[view] = normals.ravel()
 
 
-def _draw_muscles(mj, scene, segments, owners, activation, minimum):
+def _draw_muscles(mj, scene, segments, owners, activation, minimum, palette):
     zero, identity = np.zeros(3), np.eye(3).ravel()
     shown = (activation >= minimum) | (~np.isfinite(activation) & (minimum == 0))
     a = np.clip(np.nan_to_num(activation), 0.0, 1.0) ** 0.55
-    colors = np.column_stack(
-        [0.16 + 0.84 * a, 0.32 + 0.37 * a, 0.72 - 0.54 * a, 0.50 + 0.48 * a]
-    ).astype(np.float32)
-    colors[~np.isfinite(activation)] = [0.51, 0.55, 0.60, 0.36]
+    alpha = np.where(np.isfinite(activation), 0.50 + 0.48 * a, 0.36)
+    colors = np.column_stack((muscle_colors(activation, palette), alpha)).astype(
+        np.float32
+    )
     line = mj.mjtGeom.mjGEOM_LINE
     for (p, q), index in zip(segments[shown[owners]], owners[shown[owners]]):
         if scene.ngeom >= scene.maxgeom:
@@ -137,6 +146,36 @@ def _draw_muscles(mj, scene, segments, owners, activation, minimum):
         scene.ngeom += 1
         mj.mjv_initGeom(geom, line, zero, zero, identity, colors[index])
         mj.mjv_connector(geom, line, 1.25 + 1.65 * a[index], p, q)
+
+
+def _draw_grf(mj, scene, forces, frame, palette):
+    labels, bases, tips, valid = forces
+    arrow = mj.mjtGeom.mjGEOM_ARROW
+    for k in np.flatnonzero(valid[frame]):
+        if scene.ngeom >= scene.maxgeom:
+            raise RuntimeError("Ground reaction vectors exceed MuJoCo render capacity.")
+        geom = scene.geoms[scene.ngeom]
+        scene.ngeom += 1
+        color = np.r_[force_color(labels[k], palette), 1.0].astype(np.float32)
+        mj.mjv_initGeom(geom, arrow, np.zeros(3), np.zeros(3), np.eye(3).ravel(), color)
+        width = min(0.012, np.linalg.norm(tips[frame, k] - bases[frame, k]) * 0.12)
+        mj.mjv_connector(geom, arrow, width, bases[frame, k], tips[frame, k])
+
+
+def _set_background(mj, spec, rgb):
+    skybox = mj.mjtTexture.mjTEXTURE_SKYBOX
+    for texture in list(spec.textures):
+        if texture.type == skybox:
+            spec.delete(texture)
+    spec.add_texture(
+        name="biomhr_background",
+        type=skybox,
+        builtin=mj.mjtBuiltin.mjBUILTIN_FLAT,
+        rgb1=rgb,
+        rgb2=rgb,
+        width=16,
+        height=16,
+    )
 
 
 def _video(path, width, height, fps):
@@ -190,8 +229,15 @@ def render(
     muscles=True,
     skin_opacity=0.24,
     min_activation=0.0,
-    azimuth=-90.0,
-    elevation=-3.0,
+    view="camera",
+    azimuth=None,
+    elevation=None,
+    background_color=None,
+    colors=None,
+    show_grf=True,
+    grf_scale=0.001,
+    show_floor=None,
+    floor_height_m=None,
     audit_path=None,
 ):
     """Write .png or .mp4 with no on-frame text or colorbar."""
@@ -219,6 +265,7 @@ def render(
         raise ValueError("Use .png for one frame or .mp4 for the trial.")
     mj = _mujoco()
     fit, dynamics = result.fit, result.dynamics
+    palette = render_colors(background_color, colors)
     if fit._calibration is None:
         raise ValueError(
             "Render from a live analyze_msk result with its calibrated model."
@@ -255,10 +302,14 @@ def render(
     spec = fit._calibration.spec.copy()
     if skeleton:
         _remove_torso_emblem(spec)
+    _set_background(mj, spec, palette["background"])
     spec.visual.global_.offwidth = width
     spec.visual.global_.offheight = height
     spec.visual.quality.offsamples = 2
     transform = np.asarray(fit.quality["input_to_z_up"])
+    floor_height, forces = ground_vectors(
+        dynamics, transform, show_grf, show_floor, floor_height_m, grf_scale
+    )
     indices = np.unique(schedule)
     indices_to_frame = indices[valid[indices]]
     if not len(indices_to_frame):
@@ -275,7 +326,7 @@ def render(
                 "biomhr_skin",
                 marker.skin_m,
                 marker.skin_faces,
-                [0.60, 0.78, 0.85, skin_opacity],
+                np.r_[palette["skin"], skin_opacity],
             )
         )
     registered = []
@@ -297,11 +348,31 @@ def render(
     if not surfaces:
         low[2] -= 0.12
         high[2] += 0.30
+    low, high = with_force_bounds(low, high, forces, indices_to_frame)
+    if floor_height is not None:
+        floor = floor_bounds(low, high, floor_height)
+        floor_center = floor.mean(axis=0)
+        spec.worldbody.add_geom(
+            name="biomhr_floor",
+            type=mj.mjtGeom.mjGEOM_BOX,
+            group=5,
+            pos=floor_center - [0.0, 0.0, 0.001],
+            rgba=np.r_[palette["floor"], 1.0],
+            size=np.r_[np.ptp(floor[:, :2], axis=0) / 2, 0.001],
+            contype=0,
+            conaffinity=0,
+        )
+        low[2], high[2] = min(low[2], floor_height), max(high[2], floor_height)
     model = spec.compile()
+    if skeleton:
+        bones = (model.geom_group == 0) & (model.geom_type == mj.mjtGeom.mjGEOM_MESH)
+        model.geom_rgba[bones] = np.r_[palette["bones"], 1.0]
+        model.geom_matid[bones] = -1
     data = mj.MjData(model)
     options = mj.MjvOption()
     options.geomgroup[:] = 0
     options.geomgroup[0] = skeleton
+    options.geomgroup[5] = floor_height is not None
     options.sitegroup[:] = 0
     options.skingroup[:] = 0
     options.skingroup[1] = bool(registered)
@@ -312,8 +383,12 @@ def render(
     options.flags[mj.mjtVisFlag.mjVIS_TENDON] = False
     camera = mj.MjvCamera()
     camera.type = mj.mjtCamera.mjCAMERA_FREE
-    camera.azimuth, camera.elevation = azimuth, elevation
     camera.lookat[:] = (low + high) / 2
+    reference = int(indices_to_frame[0])
+    view, bearing, camera.elevation = camera_angles(
+        fit, view, camera.lookat, reference, azimuth, elevation
+    )
+    camera.azimuth = bearing
     camera.distance = max(1.0, (high - low).max() * 1.55) / min(1.0, width / height)
     actuator_ids = (
         np.array([model.actuator(str(n)).id for n in dynamics.muscle_names], int)
@@ -336,15 +411,20 @@ def render(
         with mj.Renderer(model, height=height, width=width, max_geom=9000) as viewer:
             if movie:
                 encoder = _video(temporary, width, height, fps)
-                blank = bytes(width * height * 3)
-            for i in schedule:
+                background = (
+                    np.rint(255 * palette["background"]).astype(np.uint8).tobytes()
+                )
+                blank = background * (width * height)
+            for index, i in enumerate(schedule):
                 if not valid[i]:
                     encoder.stdin.write(blank)
                     continue
                 data.qpos[:] = fit.qpos[i]
                 mj.mj_fwdPosition(model, data)
+                if view == "rotate":
+                    camera.azimuth = bearing + 360 * index / max(1, len(schedule) - 1)
                 viewer.update_scene(data, camera=camera, scene_option=options)
-                viewer.scene.flags[mj.mjtRndFlag.mjRND_SKYBOX] = False
+                viewer.scene.flags[mj.mjtRndFlag.mjRND_SKYBOX] = True
                 viewer.scene.flags[mj.mjtRndFlag.mjRND_SHADOW] = False
                 skin_frame = (
                     marker.skin_m[i] @ transform.T if clipper is not None else None
@@ -376,7 +456,10 @@ def render(
                         owners,
                         dynamics.activation[i],
                         min_activation,
+                        palette,
                     )
+                if forces is not None:
+                    _draw_grf(mj, viewer.scene, forces, i, palette)
                 image = viewer.render()
                 if encoder is None:
                     Image.fromarray(image).save(temporary)

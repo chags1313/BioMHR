@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -15,11 +16,69 @@ from .results import AngleResult, SkinFit
 from .skin import skin_fit_markers, skin_fit_pose
 
 
-def skel_from_skin(skin, *, calibration=None, mass_kg=None, **options):
+def skel_from_skin(
+    skin,
+    *,
+    calibration=None,
+    mass_kg=None,
+    synchronize_limits=True,
+    adjust_muscle_sites=True,
+    **options,
+):
     """Fit MyoFullBody directly to a posed MHR skin and rig."""
     if not isinstance(skin, SkinFit):
         raise TypeError("Pass a SkinFit from a BioMHR skin fitting function.")
-    return _fit_skeleton(skin, calibration=calibration, mass_kg=mass_kg, **options)
+    started = perf_counter()
+    fit = _fit_skeleton(
+        skin,
+        calibration=calibration,
+        mass_kg=mass_kg,
+        adjust_muscle_sites=False,
+        **options,
+    )
+    if synchronize_limits:
+        from ._msk_limits import remaining_limit_frames, synchronize_skin
+
+        changed = set()
+        controls = set()
+        for _ in range(2):
+            bounded, report = synchronize_skin(fit._skin, fit)
+            if bounded is fit._skin:
+                break
+            changed.update(report["frame_indices"])
+            controls.update(report["controls"])
+            options.pop("wrist_ranges_deg", None)
+            options.pop("marker_fit", None)
+            fit = _fit_skeleton(
+                bounded,
+                calibration=fit.calibration,
+                adjust_muscle_sites=False,
+                **options,
+            )
+        if changed:
+            report = {
+                "status": "projected",
+                "projected_frames": len(changed),
+                "frame_indices": sorted(changed),
+                "controls": sorted(controls),
+                "remaining_limit_frames": remaining_limit_frames(fit._skin, fit),
+            }
+        fit.quality["joint_limit_sync"] = report
+    if calibration is None and adjust_muscle_sites and fit._skin.skin_m.size:
+        from ._msk_paths import adjust_sites
+
+        report = adjust_sites(
+            _mujoco(),
+            fit.calibration,
+            fit._skin,
+            fit.qpos,
+            fit.valid,
+            np.asarray(fit.quality["input_to_z_up"]),
+        )
+        fit.calibration.muscle_site_calibration = report
+        fit.quality["muscle_site_calibration"] = report
+    fit.quality["elapsed_seconds"] = perf_counter() - started
+    return fit
 
 
 def muscles_from_skel(
@@ -159,7 +218,7 @@ def fit_msk(
             recruitment=compute == "muscles",
             **(dynamics_options or {}),
         )
-    return MSKTrial(skin, skeleton, angles, dynamics)
+    return MSKTrial(skeleton._skin, skeleton, angles, dynamics)
 
 
 def _table(time, values, names, units, valid=None, **attrs):
@@ -445,17 +504,24 @@ class MSKTrial:
 
         return render_video(self, save=save, filename=filename, **options)
 
-    def plot(self, signals, *, names=None):
-        """Plot a time-indexed results DataFrame in Plotly."""
-        import plotly.express as px
+    def plot(
+        self,
+        signals,
+        *,
+        names=None,
+        background_color="#f2f4f7",
+        colors=None,
+        legend_labels=None,
+    ):
+        """Plot a time-indexed results table with optional per-channel styling."""
+        from ._plotly import plot
 
-        view = signals if names is None else signals.loc[:, list(names)]
-        return px.line(
-            view,
-            labels={
-                "value": str(view.attrs.get("units", "value")),
-                "index": "time (s)",
-            },
+        return plot(
+            signals,
+            names=names,
+            background_color=background_color,
+            colors=colors,
+            legend_labels=legend_labels,
         )
 
     def save(self, folder):

@@ -148,9 +148,11 @@ class MHRTargets:
         native = rest.xmat.reshape(-1, 3, 3)
         frames, origins = {}, {}
 
-        def set_target(name, node, correction):
+        def set_target(name, node, correction, motion=None):
             i = ids[name]
-            R = self.motion(node) @ correction @ _MHR_TO_MYO.T @ native[i]
+            if motion is None:
+                motion = self.motion(node)
+            R = motion @ correction @ _MHR_TO_MYO.T @ native[i]
             frames[name] = R @ calibration.frame_offsets[name]
             origins[name] = self.body_origins_m[name].copy()
             return R
@@ -218,7 +220,17 @@ class MHRTargets:
                     origins[name] = ball.copy()
         for name, node in [("head", "c_head"), ("neck", "c_neck")]:
             if name in ids:
-                set_target(name, node, np.eye(3))
+                motion = self.motion(node)
+                if name == "neck" and calibration.head_registration:
+                    axis = self.direction("c_neck", "c_head")
+                    actual = self.point("c_head") - self.point("c_neck")
+                    usable = np.isfinite(motion).all(axis=(1, 2)) & np.isfinite(
+                        actual
+                    ).all(axis=1)
+                    usable &= np.linalg.norm(actual, axis=1) > 1e-6
+                    measured = motion[usable] @ axis
+                    motion[usable] = _align(measured, actual[usable]) @ motion[usable]
+                set_target(name, node, np.eye(3), motion)
         return SkeletonFit(
             self.time_s,
             np.empty((len(self.time_s), 0, 3)),

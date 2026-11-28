@@ -404,7 +404,9 @@ def _render_skin(
     )
 
 
-def _native_pose(df, source, shape, up_axis, coordinate_frame, world_translation_m):
+def _native_pose(
+    df, source, shape, up_axis, coordinate_frame, world_translation_m, camera=None
+):
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Use a DataFrame of native MHR outputs.")
     if "time_s" not in df:
@@ -430,6 +432,15 @@ def _native_pose(df, source, shape, up_axis, coordinate_frame, world_translation
     )
     origin = _translation(world_translation_m, len(time))
     world = coordinate_frame == "world" and world_translation_m is not None
+    if camera is not None and not isinstance(camera, Camera):
+        raise TypeError("Pass a BioMHR Camera.")
+    camera_view = {"towards_camera_world": R[:, 2].tolist()}
+    if camera is not None and camera.world_rotation is not None:
+        if coordinate_frame != "world":
+            raise ValueError(
+                "Place native poses in world coordinates before supplying camera extrinsics."
+            )
+        camera_view = {"position_world_m": camera.world_translation_m.tolist()}
     return _render_skin(
         runtime,
         shape,
@@ -441,6 +452,7 @@ def _native_pose(df, source, shape, up_axis, coordinate_frame, world_translation
         {
             "source": source,
             "world_calibrated": world,
+            "render_camera": camera_view,
             "options": {"world_up_axis": up_axis},
         },
     )
@@ -471,7 +483,7 @@ def _fit_skin(
 ):
     if source in _NATIVE:
         return _native_pose(
-            df, source, shape, up_axis, coordinate_frame, world_translation_m
+            df, source, shape, up_axis, coordinate_frame, world_translation_m, camera
         )
     if source != "markers" and source not in _POSE:
         raise ValueError(f"Unknown input source {source!r}.")
@@ -517,6 +529,13 @@ def _fit_skin(
             to_z = Rotation.from_euler("x", 90, degrees=True).as_matrix()
             R, T = to_z @ R, T @ to_z.T
         angle_quality["pixel_residual"] = residual
+        if known_world:
+            angle_quality["render_camera"] = {
+                "position_world_m": camera.world_translation_m.tolist()
+            }
+        else:
+            direction = [0.0, 0.0, 1.0] if up_axis == "Y" else [0.0, -1.0, 0.0]
+            angle_quality["render_camera"] = {"towards_camera_world": direction}
     else:
         if obs.units == "relative":
             points *= _relative_scale(points, weights, runtime, align, names, shape)
@@ -575,6 +594,16 @@ def _fit_skin(
                 R = camera.world_rotation @ R
                 T = T @ camera.world_rotation.T + camera.world_translation_m
                 known_world = obs.units != "relative"
+                angle_quality["render_camera"] = {
+                    "position_world_m": camera.world_translation_m.tolist()
+                }
+        if obs.coordinate_frame == "camera" and "render_camera" not in angle_quality:
+            direction = np.array([0.0, 0.0, -1.0])
+            if obs.map.axes is not None:
+                direction = np.asarray(obs.map.axes) @ direction
+            angle_quality["render_camera"] = {
+                "towards_camera_world": direction.tolist()
+            }
         if world_translation_m is not None and obs.coordinate_frame == "root":
             known_world = obs.units != "relative"
         angle_quality["landmark_rmse_mm"] = solved["fit_residual_mm"]
@@ -586,6 +615,11 @@ def _fit_skin(
         "observed_landmarks": list(obs.names),
         **angle_quality,
     }
+    if source == "markers" and obs.map.attachments:
+        quality["marker_projection"] = {
+            name: getattr(runtime.marker_projector, name).cpu().numpy()
+            for name in ("tri_ids", "bary", "normal_sign", "normal_offset_cm")
+        }
     return _render_skin(
         runtime, shape, obs.time_s, params, R, T + world_t, valid, quality, alignment
     )

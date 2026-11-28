@@ -35,6 +35,20 @@ the joint's model-specific axis and zero in radians. `get_model_coordinates()`
 returns scalar hinge angles in degrees and slides in metres. Use this output
 when working directly with the model's coordinates or joint moments.
 
+The direct fit registers the skull to the neutral head surface and sizes the
+cervical segment between the MHR neck and head pivots. During motion fitting,
+the segment follows the observed line between those pivots. See
+`trial.get_quality()["skeleton"]["head_registration"]` for neutral containment
+counts and scale factors.
+
+BioMHR fits the skeleton within the calibrated Myo model's joint bounds.
+When a mapped native MHR driver pushes past one of those bounds, the fit
+updates the affected MHR frames and re-decodes their meshes. The resulting
+skin is available as `trial.skin`. The `joint_limit_sync` entry under
+`trial.get_quality()["skeleton"]` records corrected frames and any remaining
+discrepancies. Set `skeleton_options={"synchronize_limits": False}` to keep the
+input skin motion when fitting a trial.
+
 ## Dynamics and recruitment
 
 BioMHR runs inverse dynamics on prescribed MuJoCo kinematics. It incorporates
@@ -82,3 +96,58 @@ selected = shape.get_body_measurements(
 
 Mesh-derived measurements depend on shape fit, pose, scale, and choice of
 section. Agreement with clinical tape measurements has yet to be established.
+
+## Visualization
+
+`trial.render_3d()` returns an interactive Plotly figure. `trial.render_image()`
+and `trial.render_video()` display inline in Jupyter or Colab. Set `save=True`
+and pass a PNG or MP4 filename to save them.
+
+| View | Camera position |
+| --- | --- |
+| `camera` (default) | Capture camera. Uses camera placement when supplied and the native viewing direction for camera-relative MHR. |
+| `frontal`, `back` | In front of or behind the participant |
+| `left`, `right` | The participant's left or right side |
+| `left_oblique`, `right_oblique` | 45 degrees to the left or right of the frontal view |
+| `top` | Above the participant |
+| `rotate` | One full orbit during a video, beginning from the frontal view |
+| `custom` | Set `azimuth` and `elevation` in degrees using MuJoCo's free-camera convention. Negative elevation places the camera above the target. |
+
+For the anatomical views, the reference is the selected image or 3D frame
+and the first valid frame of a video. Choose any view as a starting point
+and pass `azimuth` or `elevation` to override either angle.
+
+```python
+trial.render_3d(
+    frame=0,
+    view="left_oblique",
+    background_color="#edf1f5",
+    colors={"bones": "ivory", "grf_right": "darkorange", "grf_left": "teal"},
+    legend_labels={"bones": "MyoFullBody", "grf_right": "Right foot force"},
+).show()
+```
+
+All three renderers accept `show_grf` and `show_floor`. GRF arrows begin at
+the centre of pressure. Their length in metres equals the force in newtons
+multiplied by `grf_scale` (default `0.001`). Pass `floor_height_m` to place
+a floor at a known world-up height, including for a kinematics-only trial.
+Standing dynamics supplies a floor height automatically. You can also record
+the measured floor height with `dynamics_options={"floor_height_m": height}`.
+
+Use `background_color` and `colors` to set CSS colours or RGB triples in
+`[0, 1]`. Layer keys are `skin`, `bones`, `muscles`, `muscles_active`,
+`muscles_unavailable`, and `floor`. Use `grf` for all force arrows or
+`grf_<ground label>` for individual contacts. Set `legend_labels` on
+`render_3d()` to rename entries. PNG and MP4 have no legend or text overlay.
+
+`trial.plot(table)` uses a light grey background. Select series with
+`names` and style them with `colors` and `legend_labels` keyed by column name.
+
+```python
+trial.plot(
+    trial.get_joint_angles(),
+    names=["r_shoulder_abduction"],
+    colors={"r_shoulder_abduction": "teal"},
+    legend_labels={"r_shoulder_abduction": "Right shoulder abduction"},
+).show()
+```
