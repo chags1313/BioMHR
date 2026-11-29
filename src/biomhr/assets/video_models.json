@@ -1,0 +1,46 @@
+{
+  "tag": "video-models-v1",
+  "asset": "biomhr-video-models-v1.zip",
+  "files": {
+    "instanthmr-medium-commercial.onnx": {
+      "url": "https://huggingface.co/momolesang/InstantHMR/resolve/fcde80ffe1181c946ef99251484c80083e8faede/instanthmr-medium-commercial.onnx",
+      "sha256": "f19d4492eba035337dc4fdc347cf3fe911570e73a765a70a35f9b32d7dec60dc",
+      "bytes": 129345069
+    },
+    "yolox_nano.onnx": {
+      "url": "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx",
+      "sha256": "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d",
+      "bytes": 3659407
+    },
+    "depth/config.json": {
+      "url": "https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf/resolve/8078d68a9c75a972131914f6afd0c1723be0da7f/config.json",
+      "sha256": "0b1d9fc591693d16b864249a9cfcf5264c8c00be999c1643fa1c64dc105d55f8",
+      "bytes": 1063
+    },
+    "depth/preprocessor_config.json": {
+      "url": "https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf/resolve/8078d68a9c75a972131914f6afd0c1723be0da7f/preprocessor_config.json",
+      "sha256": "533b16a60445d7cab5086d39b45f92be45624b977972c62d5984d93e98366063",
+      "bytes": 437
+    },
+    "depth/model.safetensors": {
+      "url": "https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Indoor-Small-hf/resolve/8078d68a9c75a972131914f6afd0c1723be0da7f/model.safetensors",
+      "sha256": "e990eb82fbf11b05b7813261196a2b841bdcf5a05f64396724a8987fa90504a3",
+      "bytes": 99173660
+    },
+    "licenses/instanthmr-SAM.txt": {
+      "url": "https://raw.githubusercontent.com/Naturalpad-studio/InstantHMR/6b187eada5cf1deac6a2eaa1a85edcad7bfba660/LICENSE-SAM",
+      "sha256": "b3a5a0e2d973ab80e6610ccf1cffc40756050d0ace3cd4fec879b3ec290b2e9b",
+      "bytes": 8204
+    },
+    "licenses/depth-anything-Apache-2.0.txt": {
+      "url": "https://raw.githubusercontent.com/DepthAnything/Depth-Anything-V2/a561b849ebae10a6f5ef49e26c83cbbcd36c71bf/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "bytes": 11357
+    },
+    "licenses/yolox-Apache-2.0.txt": {
+      "url": "https://raw.githubusercontent.com/Megvii-BaseDetection/YOLOX/0.1.1rc0/LICENSE",
+      "sha256": "577c03d505ec80f667ebf96ebd0cc4f6825c817ca1088ee348c48aaabd51bd92",
+      "bytes": 11352
+    }
+  }
+}
