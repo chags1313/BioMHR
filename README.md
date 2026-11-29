@@ -1,10 +1,6 @@
 # BioMHR
 
-BioMHR fits a skin mesh and musculoskeletal model from motion data in a pandas
-DataFrame. It fits the MuJoCo MyoFullBody skeleton directly to the MHR skin and
-rig, then optionally estimates joint moments, ground reaction forces, and muscle
-recruitment. OpenSim and Moco are optional comparison tools for external
-validation. BioMHR runs without them.
+BioMHR is a skin to musculoskeletal modeling framework designed to be a computationally efficient method to extract biomechanical and anthropromorphic outcomes across a range of different input methods. BioMHR is built from the Momentum Human Rig (HMR), which provides the human parametric mesh representation, and MuJoCo MyoFullBody, which provides the articulated muscoloskeletal model representation. BioMHR currently accepts different human mesh recovery inputs, such as SAM 3d Body, InstantHMR, and SMPL varients. It accepts human pose estimation inputs such as Mediapipe and RTW. Furthermore, it accpets marker-based motion capture inputs such as the Vicon Full-Body Gait markerset. Outputs include joint angles, joint angle velocities, joint accelerations, joint velocities, joint moments, muscle activations and more.  
 
 ## Install
 
@@ -49,11 +45,6 @@ tendon_forces = trial.get_tendon_forces()
 waist_cm = trial.get_body_measurements().loc["waist_circumference", "value"]
 ```
 
-Choose `hand_l` for a left-hand load and supply the measured dumbbell centre
-relative to the hand frame when known. `compute="kinematics"` needs only motion
-inputs. `compute="dynamics"` adds inverse dynamics and ground reactions.
-`compute="muscles"` also solves for muscle recruitment. Providing ground inputs
-selects the muscle solve by default.
 
 | Input | Entry point |
 | --- | --- |
