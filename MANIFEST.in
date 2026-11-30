@@ -1,3 +1,4 @@
 include README.md LICENSE NOTICE
 recursive-include docs *.md
-include examples/quickstart.ipynb
+recursive-include examples *.py *.ipynb
+include scripts/prepare_video_models.py

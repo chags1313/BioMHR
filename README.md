@@ -60,6 +60,31 @@ See [inputs and mappings](docs/inputs.md) for full DataFrame schemas, participan
 calibration, and camera placement. The [quickstart notebook](examples/quickstart.ipynb)
 uses a synthetic trial and the public reference model.
 
+Runnable scripts fit [MediaPipe](examples/fit_mediapipe.py),
+[RTMW and RTMW3D](examples/fit_rtmw.py),
+[InstantHMR video](examples/fit_instanthmr.py),
+[SAM 3D Body](examples/fit_sam3d_body.py), and
+[Vicon markers](examples/fit_vicon_markers.py). Their input formats are
+documented in the [examples guide](docs/examples.md).
+
+Pass a measured height and `bio.VolumeConstraint.from_mass(72.0)` to
+`skin_fit_shape` or `fit_msk` to constrain body volume while preserving
+stature. [Mass and volume calibration](docs/inputs.md#use-participant-mass-to-constrain-volume).
+
+## Fit directly from video
+
+Install the `video` and `msk` extras for the fixed-camera pipeline.
+
+```python
+trial = bio.video2msk("trial.mp4", mass_kg=72.0, height_m=1.72)
+trial.scene.plot().show()
+print(trial.get_body_volume())  # litres
+```
+
+InstantHMR and the metric depth model load from a checksum-pinned BioMHR
+GitHub release or a local model directory. The fitted soles guide the
+floor estimate. [Video fitting and offline assets](docs/video.md).
+
 ## Read or render results
 
 ```python
@@ -93,8 +118,9 @@ trial.save("results/subject_trial")
 saved = bio.load_trial("results/subject_trial", restore_model=True)
 ```
 
-[Results and conventions](docs/results.md) describes the estimated measurements,
-clinical angle definitions, dynamics assumptions, and quality fields.
+Use `trial.export("results/subject_trial")` for the portable arrays plus
+named CSVs, a data dictionary, and a reconstructed scene when available.
+[Exported outputs](docs/outputs.md) and [results and conventions](docs/results.md).
 
 ## References
 

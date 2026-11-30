@@ -1,6 +1,6 @@
 """Fit MHR skin and rig states from DataFrames or native model predictions."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -267,6 +267,7 @@ def skin_fit_shape(
     units=None,
     coordinate_frame=None,
     height_m=None,
+    volume_constraint=None,
     options=None,
 ):
     """Create a participant shape from marker, pose, or native MHR DataFrames."""
@@ -281,23 +282,58 @@ def skin_fit_shape(
         runtime, obs, _, joints, align, pelvis, points, weights = _observations(
             df, source, mapping, units, coordinate_frame, runtime
         )
-        shape = _fit_shape(
-            runtime, points, weights, pelvis, joints, align, obs, options
-        )
-    if height_m is not None:
-        if not np.isfinite(height_m) or height_m <= 0:
-            raise ValueError("height_m must be positive and finite.")
-        factor = height_m / np.ptp(shape.vertices_m[:, 1])
-        body = {**shape.body, "scale": shape.body["scale"] * factor}
-        quality = {
-            **shape.quality,
-            "metric_scale": "height_calibrated",
-            "height_m": float(height_m),
-        }
-        shape = replace(
-            shape, vertices_m=shape.vertices_m * factor, body=body, quality=quality
-        )
-    return shape
+        if points.shape[-1] == 2 and height_m is not None:
+            body = {
+                "base": np.zeros(runtime.num_model_params, np.float32),
+                "identity": np.zeros(runtime.num_identity, np.float32),
+                "scale": 1.0,
+            }
+            shape = _finish_shape(runtime, body, source, {"shape_initialization": "reference_mhr"})
+        else:
+            shape = _fit_shape(
+                runtime, points, weights, pelvis, joints, align, obs, options
+            )
+    shape = _set_height(shape, height_m)
+    return shape if volume_constraint is None else _constrain_volume(runtime, shape, volume_constraint)
+
+
+def _set_height(shape, height_m, *, measured=True):
+    if height_m is None:
+        return shape
+    if not np.isfinite(height_m) or height_m <= 0:
+        raise ValueError("height_m must be positive and finite.")
+    factor = height_m / np.ptp(shape.vertices_m[:, 1])
+    quality = dict(shape.quality)
+    if measured:
+        quality.update(metric_scale="height_calibrated", height_m=float(height_m))
+    body = {**shape.body, "scale": shape.body["scale"] * factor}
+    return replace(shape, vertices_m=shape.vertices_m * factor, body=body, quality=quality)
+
+
+def _constrain_volume(runtime, shape, constraint):
+    from .volume import _mesh_volume, _refine_identity
+
+    _check_shape(shape, runtime)
+    initial = _mesh_volume(shape.vertices_m, shape.faces)
+    body, height = _refine_identity(runtime, shape, constraint)
+    result = _set_height(
+        _finish_shape(runtime, body, shape.quality.get("source", "mhr"), shape.quality),
+        height, measured=False,
+    )
+    achieved = _mesh_volume(result.vertices_m, result.faces)
+    result.quality["volume_constraint"] = {
+        **asdict(constraint), "initial_volume_m3": initial, "fitted_volume_m3": achieved,
+        "relative_error": achieved / constraint.volume_m3 - 1,
+        "preserved_height_m": height,
+    }
+    return result
+
+
+def constrain_body_volume(shape, constraint, *, height_m=None):
+    """Refine an existing neutral SkinShape with a VolumeConstraint."""
+    if not isinstance(shape, SkinShape):
+        raise TypeError("Pass a BioMHR SkinShape.")
+    return _constrain_volume(_runtime(), _set_height(shape, height_m), constraint)
 
 
 def _relative_scale(points, weights, runtime, align, names, shape=None):

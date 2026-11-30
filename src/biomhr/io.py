@@ -8,11 +8,11 @@ import numpy as np
 
 from .api import MSKTrial
 from .msk import MSKDynamics, MSKFit
-from .results import AngleResult, SkinFit, SkinShape
+from .results import AngleResult, SceneFit, SkinFit, SkinShape
 
 
 _RESULTS = {
-    cls.__name__: cls for cls in (AngleResult, MSKDynamics, MSKFit, SkinFit, SkinShape)
+    cls.__name__: cls for cls in (AngleResult, MSKDynamics, MSKFit, SceneFit, SkinFit, SkinShape)
 }
 
 
@@ -55,6 +55,7 @@ def load_trial(folder, *, restore_model=False):
         "angles": AngleResult,
         "shape": SkinShape,
         "dynamics": MSKDynamics,
+        "scene": SceneFit,
     }
     names = set(manifest["results"])
     if not {"skin", "skeleton", "angles"} <= names <= set(expected):
@@ -99,5 +100,6 @@ def load_trial(folder, *, restore_model=False):
             apply_site_positions(_mujoco(), calibration, positions)
         calibration.muscle_site_calibration = site_calibration
     return MSKTrial(
-        skin, replace(fit, _skin=skin, _calibration=calibration), angles, dynamics
+        skin, replace(fit, _skin=skin, _calibration=calibration), angles, dynamics,
+        results.get("scene"),
     )

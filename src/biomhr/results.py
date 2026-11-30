@@ -57,6 +57,11 @@ class SkinShape(Result):
 
         return measure_body(self, **options)
 
+    def get_body_volume(self, **options):
+        from .measurements import measure_body_volume
+
+        return measure_body_volume(self, **options)
+
 
 @dataclass
 class SkinFit(Result):
@@ -84,6 +89,81 @@ class SkinFit(Result):
         from .measurements import measure_body
 
         return measure_body(self, **options)
+
+    def get_body_volume(self, **options):
+        from .measurements import measure_body_volume
+
+        return measure_body_volume(self, **options)
+
+
+@dataclass
+class SceneFit(Result):
+    """Fused video scene in a Y-up world, with fitted plane equations."""
+
+    points_m: np.ndarray
+    colors_rgb: np.ndarray
+    plane_id: np.ndarray
+    planes_world: np.ndarray
+    floor_plane_id: int | None
+    source_time_s: np.ndarray
+    sole_contacts_m: np.ndarray
+    intrinsics_px: np.ndarray
+    world_rotation: np.ndarray
+    camera_origin_m: np.ndarray
+    quality: dict = field(default_factory=dict)
+
+    def export_ply(self, path):
+        """Write cloud coordinates, RGB and zero-based plane IDs to a PLY file."""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="ascii") as stream:
+            stream.write(
+                "ply\nformat ascii 1.0\ncomment BioMHR Y-up world in metres\n"
+                f"element vertex {len(self.points_m)}\n"
+                "property float x\nproperty float y\nproperty float z\n"
+                "property uchar red\nproperty uchar green\nproperty uchar blue\n"
+                "property short plane_id\nend_header\n"
+            )
+            np.savetxt(
+                stream, np.column_stack([self.points_m, self.colors_rgb, self.plane_id]),
+                fmt="%.6f %.6f %.6f %d %d %d %d",
+            )
+        return path
+
+    def plot(self):
+        """Show the point cloud, fitted surfaces and sole contact samples."""
+        import plotly.graph_objects as go
+        from plotly.colors import qualitative
+
+        figure = go.Figure()
+
+        def add(xyz, name, color, size, visible=True):
+            x, y, z = xyz.T
+            figure.add_scatter3d(
+                x=x, y=-z, z=y, name=name, mode="markers", visible=visible,
+                marker={"color": color, "size": size},
+            )
+
+        rgb = [f"rgb({r},{g},{b})" for r, g, b in self.colors_rgb]
+        add(self.points_m, "Scene", rgb, 2)
+        for index, _ in enumerate(self.planes_world):
+            floor = index == self.floor_plane_id
+            add(
+                self.points_m[self.plane_id == index], "Floor" if floor else f"Plane {index + 1}",
+                "#03a88c" if floor else qualitative.Plotly[index % len(qualitative.Plotly)],
+                3, True if floor else "legendonly",
+            )
+        if len(self.sole_contacts_m):
+            add(self.sole_contacts_m, "Sole contacts", "#f79d24", 5)
+        figure.update_layout(
+            template="plotly_white", margin={"l": 0, "r": 0, "b": 70, "t": 15},
+            scene={"xaxis_title": "Lateral (m)", "yaxis_title": "Forward (m)",
+                   "zaxis_title": "Height (m)", "aspectmode": "data"},
+            legend={"orientation": "h", "y": -0.08},
+        )
+        from ._plotly import Figure
+
+        return Figure(figure)
 
 
 @dataclass

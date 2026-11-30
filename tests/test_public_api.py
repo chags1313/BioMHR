@@ -1,3 +1,4 @@
+import json
 import os
 from dataclasses import replace
 from io import BytesIO
@@ -81,6 +82,29 @@ def test_native_shape_sources_and_height(native):
     assert values["waist_to_hip_ratio"] == pytest.approx(
         values["waist_circumference"] / values["hip_circumference"]
     )
+
+
+def test_volume_constraint_preserves_stature_and_updates_pose_shape(native):
+    prior = bio.VolumeConstraint.from_mass(72, body_fat_fraction=0.21)
+    assert prior.volume_m3 == pytest.approx(72 * (0.21 / 900 + 0.79 / 1100))
+    assert bio.VolumeConstraint.from_mass(72, density_kg_m3=1000).volume_m3 == 0.072
+    alternate = bio.VolumeConstraint.from_mass(72, height_m=1.73, age_years=39, sex="female")
+    expected_fat = (1.20 * 72 / 1.73**2 + 0.23 * 39 - 5.4) / 100
+    assert alternate.body_fat_fraction == pytest.approx(expected_fat)
+
+    shape = bio.skin_fit_shape(native, source="mhr", height_m=1.73, volume_constraint=prior)
+    assert np.ptp(shape.vertices_m[:, 1]) == pytest.approx(1.73, rel=1e-6)
+    assert shape.get_body_volume(units="m3") == pytest.approx(prior.volume_m3, rel=0.02)
+    assert shape.get_body_measurements().loc["body_volume", "units"] == "L"
+    skin = bio.skin_fit_pose(native, source="mhr", shape=shape)
+    assert skin.get_body_volume() == pytest.approx(shape.get_body_volume())
+    assert skin.get_body_volume(frame=0) == pytest.approx(shape.get_body_volume(), rel=1e-5)
+    assert shape.quality["volume_constraint"]["initial_volume_m3"] != pytest.approx(prior.volume_m3)
+    pixels = pd.DataFrame({"time_s": [0.0], "left_hip_x": [250], "left_hip_y": [320],
+                           "right_hip_x": [290], "right_hip_y": [320]})
+    initialized = bio.skin_fit_shape(pixels, source="rtmw", height_m=1.73, volume_constraint=prior)
+    assert initialized.quality["shape_initialization"] == "reference_mhr"
+    assert initialized.get_body_volume(units="m3") == pytest.approx(prior.volume_m3, rel=0.02)
 
 
 def test_instanthmr_camera_to_world_placement(native):
@@ -259,6 +283,22 @@ def test_loaded_dynamics_and_roundtrip(trial, tmp_path):
     np.testing.assert_allclose(
         loaded.calibration.model.site_pos, trial.calibration.model.site_pos, atol=1e-7
     )
+
+
+def test_full_named_exports(trial, tmp_path):
+    paths = trial.export(tmp_path)
+    assert all(p.is_file() for p in paths.values())
+    metadata = json.loads(paths["output_definitions"].read_text())
+    assert len(metadata["clinical_coordinates"]) == 26
+    assert "Right shoulder abduction" in pd.read_csv(paths["clinical_joint_angles"]).columns
+    assert "Body volume" in pd.read_csv(paths["body_measurements"]).measurement.values
+    for key in ("muscle_activations", "tendon_forces", "musculotendon_lengths"):
+        table = pd.read_csv(paths[key])
+        assert table.shape == (len(trial.time_s), 417)
+        assert "Right deltoid (middle)" in table
+        row = next(s for s in metadata["outputs"][key]["series"] if s["id"] == "DELT2")
+        assert row["header"] == row["name"] == "Right deltoid (middle)"
+    assert "foot_clearance" in paths and "root_residual" in paths and "payload_forces" in paths
 
 
 def test_floor_uses_supported_soles(trial):

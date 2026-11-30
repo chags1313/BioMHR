@@ -20,3 +20,12 @@ https://github.com/opensim-org/opensim-models/blob/d9b05d470b1a481c222372c85b757
 
 The virtual marker positions were located on the public MHR v1.0.1 neutral
 skin using its anatomical joints.
+
+BioMHR's native video inference follows the InstantHMR crop and camera
+conventions by Mohamed Adjel, Kahina Chalabi and Vincent Bonnet.
+https://github.com/Naturalpad-studio/InstantHMR
+
+The separate BioMHR video-model bundle includes InstantHMR medium-commercial
+under the SAM License, and metric Depth Anything V2 Small and YOLOX-Nano
+under the Apache License, Version 2.0. Their licenses and attribution are
+included with that bundle.

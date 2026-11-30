@@ -91,10 +91,7 @@ def _perimeter(vertices, faces, plane):
     return max(candidates)[1] if candidates else np.nan
 
 
-def measure_body(skin, *, frame=None, units="cm", planes=None, waist_landmarks_m=None):
-    """Estimate circumferences and lengths from a neutral skin or a specified frame."""
-    if units not in ("m", "cm", "mm"):
-        raise ValueError("Use measurement units m, cm, or mm.")
+def _measurement_mesh(skin, frame):
     if isinstance(skin, SkinFit) and frame is None:
         if skin.shape is None:
             raise ValueError("A neutral shape is unavailable. Select a valid frame.")
@@ -103,8 +100,6 @@ def measure_body(skin, *, frame=None, units="cm", planes=None, waist_landmarks_m
         if frame is not None:
             raise ValueError("A SkinShape has one neutral mesh. Omit frame.")
         vertices, faces = skin.vertices_m, skin.faces
-        roots = np.asarray(skin.state_cm[:, :3]) * (skin.body["scale"] / 100)
-        up = np.array([0.0, 1.0, 0.0])
     elif isinstance(skin, SkinFit):
         if (
             not isinstance(frame, (int, np.integer))
@@ -113,13 +108,6 @@ def measure_body(skin, *, frame=None, units="cm", planes=None, waist_landmarks_m
         ):
             raise ValueError("Select a valid skin frame.")
         vertices, faces = skin.skin_m[frame], skin.skin_faces
-        roots = (
-            skin.state_cm[frame, :, :3]
-            * (skin.body["scale"] / 100)
-            @ skin.world_rotation[frame].T
-            + skin.world_translation_m[frame]
-        )
-        up = np.eye(3)[2 if skin.quality["options"]["world_up_axis"] == "Z" else 1]
     else:
         raise TypeError("Use a SkinShape or SkinFit.")
     vertices, faces = np.asarray(vertices, float), np.asarray(faces, int)
@@ -135,6 +123,37 @@ def measure_body(skin, *, frame=None, units="cm", planes=None, waist_landmarks_m
         or faces.max() >= len(vertices)
     ):
         raise ValueError("Measurements need a finite triangular skin mesh.")
+    return skin, vertices, faces
+
+
+def measure_body_volume(skin, *, frame=None, units="L"):
+    """Measure the enclosed triangular skin volume. Open meshes return NaN."""
+    from .volume import _mesh_volume
+
+    if units not in ("L", "m3"):
+        raise ValueError("Use body volume units L or m3.")
+    _, vertices, faces = _measurement_mesh(skin, frame)
+    return _mesh_volume(vertices, faces) * (1000 if units == "L" else 1)
+
+
+def measure_body(skin, *, frame=None, units="cm", planes=None, waist_landmarks_m=None):
+    """Estimate circumference, length and volume from the selected skin mesh."""
+    from .volume import _mesh_volume
+
+    if units not in ("m", "cm", "mm"):
+        raise ValueError("Use measurement units m, cm, or mm.")
+    skin, vertices, faces = _measurement_mesh(skin, frame)
+    if isinstance(skin, SkinShape):
+        roots = np.asarray(skin.state_cm[:, :3]) * (skin.body["scale"] / 100)
+        up = np.array([0.0, 1.0, 0.0])
+    else:
+        roots = (
+            skin.state_cm[frame, :, :3]
+            * (skin.body["scale"] / 100)
+            @ skin.world_rotation[frame].T
+            + skin.world_translation_m[frame]
+        )
+        up = np.eye(3)[2 if skin.quality["options"]["world_up_axis"] == "Z" else 1]
     joints = dict(zip(skin.rig_names, roots))
     rows = {}
     unit_scale = {"m": 1.0, "cm": 100.0, "mm": 1000.0}[units]
@@ -159,6 +178,12 @@ def measure_body(skin, *, frame=None, units="cm", planes=None, waist_landmarks_m
         "height",
         np.ptp(vertices @ up),
         "skin extent along the up axis in the selected pose",
+    )
+    record(
+        "body_volume",
+        _mesh_volume(vertices, faces) * 1000,
+        "enclosed volume of the closed triangular skin surface",
+        "L",
     )
     hips = (joints["l_upleg"] + joints["r_upleg"]) / 2
     thorax = joints["c_spine3"]

@@ -3,6 +3,8 @@
 Trials return synchronized time-indexed pandas tables. Time is in seconds.
 Units are stored in `DataFrame.attrs["units"]`. Samples with unavailable data
 are represented by `NaN`. Keep quality fields alongside exported results.
+Use `trial.export(folder)` to write the full available outputs, including
+a data dictionary of names, IDs and units. [Exported outputs](outputs.md).
 
 | Output | Trial method |
 | --- | --- |
@@ -14,7 +16,7 @@ are represented by `NaN`. Keep quality fields alongside exported results.
 | Sole heights relative to the floor | `get_foot_clearance` |
 | Muscle activations, tendon forces and lengths | `get_muscle_activations`, `plot_muscle_activations`, `get_tendon_forces`, `get_musculotendon_lengths` |
 | Moment arms and reserve loads | `get_moment_arms`, `get_reserve_loads` |
-| Skin measurements | `get_body_measurements` |
+| Skin measurements and enclosed whole-body volume | `get_body_measurements`, `get_body_volume` |
 | Tracking and dynamics diagnostics | `get_quality` |
 
 ## Kinematics
@@ -65,8 +67,9 @@ because the motion cannot identify grip loading.
 Activation tables and heatmaps use anatomical names with side and bundle
 labels. For example, `DELT2` is right deltoid (middle) and `vasmed_l` is left
 vastus medialis. Set `labels="model"` on `get_muscle_activations()` to use
-actuator IDs when joining to tendon-force or tendon-length tables. The full
-activation table also exposes the ID-to-name map in `attrs["model_to_label"]`.
+actuator IDs when joining to tendon-force or tendon-length tables that use
+IDs. Use `labels="full"` on force, length, angle and load tables for readable
+names. Readable tables expose the ID-to-name map in `attrs["model_to_label"]`.
 The catalog follows the reference arm, hand, lumbar spine, and leg models.
 [Arm](https://doi.org/10.1007/s10439-005-3320-7)
 [Hand](https://pmc.ncbi.nlm.nih.gov/articles/PMC9020702/)
@@ -92,6 +95,12 @@ These changes alone cannot identify physiological fatigue or co-contraction.
 a posed skin or trial for a frame-specific measurement. The table includes
 height, waist, hip, and chest circumference, waist-to-hip ratio, and bilateral
 upper-arm, forearm, thigh, and shank lengths and girths.
+
+`body_volume` in the table is the enclosed triangular skin mesh volume in
+litres. `get_body_volume(units="m3")` returns cubic metres. The neutral mesh
+is the default, and `frame=` measures a selected valid posed mesh. The volume
+row is unavailable for open or inconsistently wound surfaces. The result
+depends on the estimated skin and its scale. [Mass-based fitting](inputs.md#use-participant-mass-to-constrain-volume).
 
 Circumferences follow closed mesh cross-sections. The default waist is the
 narrowest torso section in an anatomical band. With supplied lower-rib and

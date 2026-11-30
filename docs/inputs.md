@@ -48,6 +48,52 @@ Native MHR predictors also support shape calibration. Use one row per selected
 calibration image in a DataFrame. `height_m` optionally scales the neutral
 mesh to a measured standing height.
 
+### Use participant mass to constrain volume
+
+```python
+volume = bio.VolumeConstraint.from_mass(
+    participant_mass_kg, body_fat_fraction=measured_fat_fraction,
+)
+shape = bio.skin_fit_shape(
+    calibration_df, source="mediapipe", height_m=standing_height_m,
+    volume_constraint=volume,
+)
+trial = bio.fit_msk(pose_df, source="mediapipe", shape=shape)
+```
+
+The same `height_m` and `volume_constraint` keywords work in `fit_msk`.
+Use `bio.constrain_body_volume(shape, volume)` to refine a saved neutral
+shape. The objective brings the closed MHR mesh volume toward the target
+using bounded identity changes and a prior on the original identity.
+It holds the calibrated standing height, or the initial fitted height when
+measured stature is unavailable. The static rig scale parameters retain
+their fitted values. `shape.quality["volume_constraint"]` records the
+method, target, initial and fitted volumes, and residual.
+
+For RTMW pixels, supply a calibrated camera and a fitted shape or measured
+height. With measured height and no fitted shape, BioMHR initializes the
+reference MHR mesh and applies the optional volume prior before fitting pose.
+
+The default mass conversion follows Siri's two-compartment model. For
+body mass `m` in kg and fat mass fraction `f`, the target in m³ is
+`m * (f / 900 + (1 - f) / 1100)`. The densities are in kg/m³. Supply a
+measured fat fraction or a measured `density_kg_m3` when available.
+With mass alone, BioMHR uses an explicit 25% reference fraction. You can
+instead supply measured `height_m`, `age_years`, and `sex` to select
+Deurenberg's adult equation, with fat percentage
+`1.20 * BMI + 0.23 * age_years - 10.8 * male - 5.4`. The adult equation's
+`male` term is 1 for `sex="male"` and 0 for `sex="female"`. Use
+`bio.VolumeConstraint(volume_m3=...)` for a supplied target volume.
+The default 6% relative scale is the strength of the soft constraint.
+These options estimate a geometric shape prior for the fit.
+
+Use the participant's mass in `fit_msk(mass_kg=...)` for inertial scaling
+in a separate step. Pass dumbbells and other payloads through `loads`.
+[Siri, 1961](https://pubmed.ncbi.nlm.nih.gov/8286893/)
+and [Deurenberg et al., 1991](https://doi.org/10.1079/BJN19910073).
+
+### Native mesh parameters
+
 | Source | Identity vector, 45 entries | Native rig vector, 204 entries |
 | --- | --- | --- |
 | `sam3d` | `shape_params` | `mhr_model_params` |
