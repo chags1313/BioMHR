@@ -1,38 +1,320 @@
-# Inputs
+# Input DataFrames
+
+Pick the row in this table that matches the data you already have. The
+[example notebooks](examples.md) build these tables and display their columns
+before fitting.
+
+| Data you have | BioMHR entry point | Columns |
+| --- | --- | --- |
+| Vicon or other 3D markers | `fit_msk(df, source="markers")` | `time_s`, `LASI_x`, `LASI_y`, `LASI_z`, and one XYZ triplet per marker |
+| MediaPipe Pose world landmarks | `fit_msk(df, source="mediapipe")` | `time_s`, `left_hip_x`, `left_hip_y`, `left_hip_z`, and one XYZ triplet per joint |
+| RTMW 2D keypoints | `fit_msk(df, source="rtmw", camera=..., shape=...)` | `time_s`, `11_x`, `11_y`, and one XY pixel pair per joint |
+| RTMW3D keypoints | `fit_msk(df, source="rtmw3d", units=...)` | `time_s`, `11_x`, `11_y`, `11_z`, and one XYZ triplet per joint |
+| Other 2D or 3D keypoints | `fit_msk(df, source="pose", mapping=...)` | `time_s` and one XY or XYZ group per mapped joint |
+| SAM 3D Body | `fit_msk(df, source="sam3d")` | `time_s`, `shape_params`, `mhr_model_params` |
+| InstantHMR predictions | `fit_msk(df, source="instanthmr")` | `time_s`, `shape_params`, `mhr_params`. Add `camera_translation_m` for camera placement. |
+| Raw MHR | `fit_msk(df, source="mhr")` | `time_s`, `identity_coeffs`, `model_parameters` |
+| SMPL or SMPL-X vertices | `skin_from_smpl(df, converter=..., variant=...)` | `time_s`, `vertices_m` |
+| Fixed-camera video | `video2msk("trial.mp4")` | Pass the video path directly. [Video fitting](video.md) |
 
 ## Motion DataFrames
 
-Pass a pandas DataFrame with one row per frame, a strictly increasing seconds
-column, and one set of coordinate columns per observed point. The default
-timestamp is `time_s`. Use `<label>_x`, `<label>_y`, and `<label>_z` for
-3D observations, or the first two for pixels. For metres, `_x_m`, `_y_m`, and
-`_z_m` are also accepted. Supply any combination of `<label>_confidence`,
-`<label>_score`, `<label>_visibility`, and `<label>_presence` on a 0–1 scale.
-Rows with missing coordinates have zero weight for that point.
+Use one row per frame for the same tracked person, in chronological order.
+`time_s` contains finite, strictly increasing timestamps in **seconds**.
+An existing seconds column can be renamed. `MarkerMap` and `PoseMap` can
+also specify its name. Convert frame numbers using the capture rate when
+the sampling is regular. Use actual timestamps for variable-rate video.
 
-| Source | Labels and coordinates |
-| --- | --- |
-| `markers` | The 30-marker layout below, metric XYZ. |
-| `mediapipe` | MediaPipe Pose canonical names or integer indices as column prefixes. Use the metric 3D world-landmark predictions. By default these are treated as pelvis-relative. |
-| `rtmw` | RTMW COCO-WholeBody names or zero-based indices, undistorted XY pixels by default. |
-| `rtmw3d` | COCO-WholeBody names or zero-based indices, XYZ. Declare `units="m"`, `"cm"`, `"mm"`, or `"relative"` based on the estimator output. |
-| `pose` | Identified 2D or 3D pose observations with a `PoseMap` to known joints. |
+```python
+import pandas as pd
 
-The built-in marker set includes C7, CLAV, STRN, T10, and the left and right
-versions of ANK, ASI, BHD, ELB, FHD, FIN, HEE, KNE, PSI, SHO, TOE, WRA, and WRB
-(for example, LANK and RANK). The default pelvis anchors are LASI, RASI, LPSI,
-and RPSI. Joint inputs use the left and right hips as anchors and fit
-observed body joints and supported hand bases.
+df = pd.read_csv("markers_wide.csv")
+sample_rate_hz = 120.0  # Replace with the rate recorded for this trial.
+df["time_s"] = (df["Frame"] - df["Frame"].iloc[0]) / sample_rate_hz
+```
 
-The built-in marker locations are virtual anatomical landmarks on the public
-MHR reference skin. Use surface attachments to match a lab-specific protocol.
+For landmarks, put each coordinate in its own numeric column. Use
+`<label>_x`, `<label>_y`, and `<label>_z` for XYZ, or just X and Y for pixels.
+`<label>_x_m`, `<label>_y_m`, and `<label>_z_m` are also accepted with metre units.
+Optional per-landmark `_confidence`, `_score`, `_visibility`, and `_presence`
+columns use values from 0 to 1. BioMHR takes the lowest supplied value for
+each landmark. A landmark without a score has weight 1 when its coordinates
+are finite. A missing coordinate gives it zero weight. Keep the frame's
+timestamp and use `NaN` for an unavailable coordinate.
 
-Use `up_axis="Y"` or `"Z"` to specify the gravity-aligned world up axis. A
-`coordinate_frame="world"` declares calibrated world placement.
-`coordinate_frame="root"` keeps root-relative movement. To recover metric
-translation, provide `world_translation_m` as a 3-vector or one XYZ vector per
-frame. For metric camera-frame coordinates, pass a `Camera` with known
-camera-to-world extrinsics. Relative 3D inputs can support kinematic analysis.
+Pose frames need both hips. Marker frames need the configured pelvis
+anchors. The default fit requires at least eight observations with
+positive weight per marker or pose frame. Include observations across the
+torso and the limbs you want to fit.
+
+## Vicon and other marker sets
+
+This is the beginning of a wide Z-up marker table in millimetres. The
+remaining markers continue across the same rows.
+
+| `time_s` | `LASI_x` | `LASI_y` | `LASI_z` | `RASI_x` | `RASI_y` | `RASI_z` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.000000 | 94.2 | -28.7 | 1012.5 | -91.7 | -29.4 | 1011.8 |
+| 0.008333 | 94.4 | -28.9 | 1012.3 | -91.6 | -29.6 | 1011.6 |
+
+```python
+import biomhr as bio
+
+trial = bio.fit_msk(marker_df, source="markers", units="mm", up_axis="Z")
+```
+
+The built-in 30-marker set has `C7`, `CLAV`, `STRN`, and `T10`, plus
+left and right versions of `ANK`, `ASI`, `BHD`, `ELB`, `FHD`, `FIN`,
+`HEE`, `KNE`, `PSI`, `SHO`, `TOE`, `WRA`, and `WRB`. The default
+pelvis anchors are `LASI`, `RASI`, `LPSI`, and `RPSI`. Use `MarkerMap`
+for subject prefixes, lab-specific labels, or surface attachments.
+For CSVs with separate marker-label and XYZ header rows, join those
+headers into names such as `LASI_x` before calling BioMHR. Use the units
+and vertical axis of your export. The API defaults are metres and Y up.
+[Vicon notebook](../examples/fit_vicon_markers.ipynb).
+
+## MediaPipe Pose
+
+Use `pose_world_landmarks` from the Python Pose Landmarker. These XYZ
+coordinates are in metres with the origin between the hips. Keep the
+samples for one person and flatten each frame into one row. [MediaPipe Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/python).
+
+| `time_s` | `left_hip_x` | `left_hip_y` | `left_hip_z` | `left_hip_visibility` |
+| --- | --- | --- | --- | --- |
+| 0.000000 | 0.096 | 0.002 | 0.005 | 0.99 |
+| 0.033333 | 0.095 | 0.001 | 0.007 | 0.98 |
+
+Include the same coordinate columns for `right_hip`, both shoulders,
+elbows, wrists, knees, ankles, and any available toe landmarks.
+MediaPipe's zero-based indices also work. For example, `23_x` is an alias
+for `left_hip_x` and `24_x` is an alias for `right_hip_x`.
+
+For observations with X right, Y down, and Z forward, rotate the axes to
+Y up as shown here. Choose the rotation that matches your export.
+
+```python
+mapping = bio.PoseMap(axes=[[1, 0, 0], [0, -1, 0], [0, 0, -1]])
+trial = bio.fit_msk(mediapipe_df, source="mediapipe", coordinate_frame="root", mapping=mapping)
+```
+
+The notebook shows how to flatten landmark objects and how to associate a
+world trajectory with the pelvis-relative frames for dynamics.
+[MediaPipe notebook](../examples/fit_mediapipe.ipynb).
+
+## RTMW and RTMW3D
+
+For RTMW, use undistorted XY pixel coordinates in the same image
+coordinate system as `Camera.intrinsics`. The example uses COCO-WholeBody
+indices `11` for the left hip and `12` for the right hip. The named
+prefixes `left_hip` and `right_hip` also work.
+
+| `time_s` | `11_x` | `11_y` | `11_score` | `12_x` | `12_y` | `12_score` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.000000 | 342.1 | 261.4 | 0.99 | 297.9 | 260.7 | 0.98 |
+| 0.033333 | 342.6 | 261.6 | 0.98 | 298.3 | 260.8 | 0.98 |
+
+For RTMW3D, add the Z component for every supplied joint. Declare the
+units from the estimator output with `units="m"`, `"cm"`, `"mm"`, or
+`"relative"`. The default coordinate frame is `"camera"`. Use
+`coordinate_frame="root"` for pelvis-relative observations.
+
+| `time_s` | `11_x` | `11_y` | `11_z` | `12_x` | `12_y` | `12_z` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.000000 | 96.0 | 52.0 | 3105.0 | -94.0 | 50.0 | 3101.0 |
+| 0.033333 | 98.0 | 53.0 | 3106.0 | -92.0 | 53.0 | 3103.0 |
+
+The 3D example is in millimetres. For both formats, include joints
+beyond the hips. MMPose instance predictions provide coordinate
+arrays and per-keypoint scores, which the notebook flattens into
+these columns. [RTMW notebook](../examples/fit_rtmw.ipynb).
+[MMPose inference outputs](https://mmpose.readthedocs.io/en/latest/user_guides/inference.html).
+
+## Native mesh parameters
+
+Native predictions use array-valued cells. Each value is a one-dimensional
+numeric array or list for one frame. Keep the full vector in a single cell.
+
+| Source | Identity vector, shape `(45,)` | Native rig vector, shape `(204,)` | Placement |
+| --- | --- | --- | --- |
+| `sam3d` | `shape_params` | `mhr_model_params` | Pass calibrated translation separately as `world_translation_m`. |
+| `instanthmr` | `shape_params` | `mhr_params` | `camera_translation_m` with shape `(3,)` when using `coordinate_frame="camera"`. |
+| `mhr` | `identity_coeffs` | `model_parameters` | Pass calibrated translation separately as `world_translation_m`. |
+
+For example, a SAM 3D Body export packed into an NPZ can be loaded as follows.
+Each NPZ array has one row per frame.
+
+```python
+import numpy as np
+
+with np.load("sam3d_track.npz", allow_pickle=False) as data:
+    df = pd.DataFrame({
+        "time_s": data["time_s"],                          # (frames,)
+        "shape_params": list(data["shape_params"]),       # (frames, 45)
+        "mhr_model_params": list(data["mhr_model_params"]),  # (frames, 204)
+    })
+
+print(df.columns.tolist())
+print(df.loc[df.index[0], "shape_params"].shape)  # (45,)
+trial = bio.fit_msk(df, source="sam3d", coordinate_frame="root")
+```
+
+For an export in CSV, deserialize any JSON-encoded vectors before fitting.
+`skin_fit_shape` takes a median identity and static rig configuration from
+finite rows. Include the rig vector during shape calibration when the predictor
+provides segment scales. An optional `confidence` column excludes rows
+with a nonpositive or missing score from native shape calibration.
+Motion fitting requires the full rig vector and `time_s`. For untracked
+frames, keep the vector width and fill its entries with `NaN`.
+
+The notebooks show the actual vector cells, their shapes, and how to
+fit the respective sources. [SAM 3D Body](../examples/fit_sam3d_body.ipynb).
+[InstantHMR](../examples/fit_instanthmr.ipynb).
+[Raw MHR quickstart](../examples/quickstart.ipynb).
+
+### InstantHMR camera placement
+
+Store each raw `person.cam_trans` vector in the `camera_translation_m`
+column. It uses metres with camera X right, Y down, and Z forward.
+`coordinate_frame="camera"` applies the camera transform to both the MHR
+pose and the root translation. [InstantHMR Python outputs](https://github.com/Naturalpad-studio/InstantHMR).
+
+```python
+camera = bio.Camera(
+    intrinsics=K,
+    world_rotation=R_camera_to_world,
+    world_translation_m=camera_origin_world_m,
+)
+trial = bio.fit_msk(
+    poses,
+    source="instanthmr",
+    coordinate_frame="camera",
+    camera=camera,
+    up_axis="Y",
+    mass_kg=participant_mass_kg,
+    ground="standing",
+)
+```
+
+Camera-relative kinematics can omit the extrinsics. Use calibrated
+camera-to-world placement for dynamics. The argument `world_translation_m`
+is reserved for a root trajectory already expressed in the chosen world
+axes. Pass it with `coordinate_frame="world"` instead of the camera path.
+`video2msk` can estimate placement for a fixed-camera clip. [Video fitting](video.md).
+
+## SMPL and SMPL-X meshes
+
+The DataFrame has two columns. Each `vertices_m` cell holds a finite
+`(vertices, 3)` array of XYZ coordinates in metres, in the original
+model's vertex order. Use 6,890 vertices for SMPL and 10,475 for SMPL-X.
+
+| `time_s` | `vertices_m` cell shape for SMPL | `vertices_m` cell shape for SMPL-X |
+| --- | --- | --- |
+| 0.000000 | `(6890, 3)` | `(10475, 3)` |
+| 0.033333 | `(6890, 3)` | `(10475, 3)` |
+
+```python
+mesh_df = pd.DataFrame({"time_s": time_s, "vertices_m": list(vertices_m)})
+skin = bio.skin_from_smpl(mesh_df, converter=converter, variant="smplx")
+trial = bio.fit_msk(skin)
+```
+
+Initialize Meta's LOD 1 MHR converter with the matching SMPL or SMPL-X model
+and its assets. For dynamics, pass a separately calibrated root trajectory
+and world axes to `skin_from_smpl`. [SMPL notebook](../examples/fit_smpl.ipynb).
+[Meta's conversion tool](https://github.com/facebookresearch/MHR/tree/main/tools/mhr_smpl_conversion).
+
+## Marker and pose mappings
+
+A map translates each input column prefix to a built-in label or MHR joint.
+For example, the following table uses lab labels and a timestamp column
+named `seconds`.
+
+| `seconds` | `PelvisLeft_x` | `PelvisLeft_y` | `PelvisLeft_z` |
+| --- | --- | --- | --- |
+| 0.000000 | 94.2 | -28.7 | 1012.5 |
+| 0.008333 | 94.4 | -28.9 | 1012.3 |
+
+```python
+mapping = bio.MarkerMap(
+    names={"PelvisLeft": "LASI", "PelvisRight": "RASI"},
+    time_column="seconds",
+    units="mm",
+)
+skin = bio.skin_fit_markers(marker_df, mapping=mapping, up_axis="Z")
+```
+
+When your lab uses a different marker location, register a
+`SurfaceAttachment` on the neutral MHR mesh. Its weights correspond to
+the face's three vertices in their original order. Choose the face and
+weights for your lab's marker location.
+
+```python
+attachment = bio.SurfaceAttachment(face=123, barycentric=(0.2, 0.3, 0.5))
+mapping = bio.MarkerMap(
+    names={"LabMarker": "scapula_left"},
+    attachments={"scapula_left": attachment},
+    units="mm",
+)
+```
+
+For a custom pose export, name your observed hips and joints explicitly.
+For example, `HipL_x`, `HipL_y`, and `HipL_z` share the prefix `HipL`.
+The following call also expects `HipR` and additional observed joints from
+the mapping for a valid frame.
+
+```python
+pose_mapping = bio.PoseMap(
+    names={
+        "HipL": "left_hip", "HipR": "right_hip",
+        "ShoulderL": "left_shoulder", "ShoulderR": "right_shoulder",
+        "ElbowL": "left_elbow", "ElbowR": "right_elbow",
+        "KneeL": "left_knee", "KneeR": "right_knee",
+    },
+    time_column="seconds",
+    units="m",
+)
+trial = bio.fit_msk(pose_df, source="pose", mapping=pose_mapping)
+```
+
+Pose targets can also name exact MHR rig nodes. A proper 3×3 rotation in
+`axes` maps input XYZ into the fitting axes. A mapping can be stored as
+JSON with the same fields and optional `"version": 1`.
+
+## Coordinate frames
+
+Use `up_axis="Y"` or `"Z"` to identify the gravity-aligned vertical axis.
+For landmark inputs, choose the frame that describes their placement.
+
+| `coordinate_frame` | When to use it | Placement |
+| --- | --- | --- |
+| `"world"` | Calibrated XYZ marker or joint positions | Keep the positions in your metric world coordinates. |
+| `"root"` | Pelvis-relative joints or native poses | For a moving root, supply time-aligned `world_translation_m` in metric world axes. Align the joint axes first. |
+| `"camera"` | XYZ joints or InstantHMR translation in camera axes, or 2D pixels | Supply a `Camera` with extrinsics for calibrated world placement. Pixels always need intrinsics. |
+
+A world translation can be a constant XYZ vector or an array with
+shape `(frames, 3)`. For SAM 3D Body, raw MHR, and SMPL/SMPL-X, use
+`coordinate_frame="world"` with `world_translation_m` for calibrated
+placement. Relative units and unplaced inputs support kinematics.
+Dynamics require metric gravity-aligned motion, participant mass, and a
+ground model.
+
+### Calibrated 2D fitting
+
+```python
+camera = bio.Camera(
+    intrinsics=K,
+    world_rotation=R_camera_to_world,
+    world_translation_m=camera_origin_world_m,
+)
+trial = bio.fit_msk(rtmw_df, source="rtmw", shape=shape, camera=camera)
+```
+
+`K` is the 3×3 pinhole intrinsic matrix in pixels. Use a fitted `shape` or
+pass measured `height_m` to initialize the reference body. For camera-relative
+kinematics, supply only `intrinsics`. When calibration uses
+`x_camera = R @ x_world + t`, pass `R.T` and `-R.T @ t` as the camera's
+world rotation and origin. Monocular depth depends on image coverage,
+keypoint quality, and calibrated body scale.
 
 ## Participant shape
 
@@ -91,102 +373,6 @@ Use the participant's mass in `fit_msk(mass_kg=...)` for inertial scaling
 in a separate step. Pass dumbbells and other payloads through `loads`.
 [Siri, 1961](https://pubmed.ncbi.nlm.nih.gov/8286893/)
 and [Deurenberg et al., 1991](https://doi.org/10.1079/BJN19910073).
-
-### Native mesh parameters
-
-| Source | Identity vector, 45 entries | Native rig vector, 204 entries |
-| --- | --- | --- |
-| `sam3d` | `shape_params` | `mhr_model_params` |
-| `instanthmr` | `shape_params` | `mhr_params` |
-| `mhr` | `identity_coeffs` | `model_parameters` |
-
-`skin_fit_shape` takes a median identity and static rig configuration from
-finite rows. Include the rig vector when the predictor provides segment scales.
-`skin_fit_pose` needs the full rig vector and a `time_s` column. Native poses
-retain the MHR root and hand coordinates in those vectors. To use native
-predictions for dynamics, place the roots in a metric gravity-aligned world
-frame and set `coordinate_frame="world"` with the external placement in
-`world_translation_m`.
-
-### InstantHMR camera placement
-
-Store each raw `person.cam_trans` vector in the `camera_translation_m`
-column. It uses metres and camera axes with X right, Y down, and Z forward.
-Use `coordinate_frame="camera"` to apply the camera transform to both
-the pose and its translation. [InstantHMR coordinate conventions](https://github.com/Naturalpad-studio/InstantHMR)
-
-```python
-camera = bio.Camera(
-    intrinsics=K,
-    world_rotation=R_camera_to_world,
-    world_translation_m=camera_origin_world_m,
-)
-trial = bio.fit_msk(
-    poses,
-    source="instanthmr",
-    coordinate_frame="camera",
-    camera=camera,
-    up_axis="Y",
-    mass_kg=participant_mass_kg,
-    ground="standing",
-)
-```
-
-`R_camera_to_world` maps the camera axes into the world frame selected by
-`up_axis`. If your calibration supplies a world-to-camera transform
-`x_camera = R @ x_world + t`, use `R.T` and `-R.T @ t` for the camera's
-world rotation and origin. Camera-relative kinematics can omit the
-extrinsics.
-
-For a fixed, level camera, the Y-up axes can be aligned by multiplying the
-raw translation by `[1, -1, -1]`. Pass that converted translation through
-`world_translation_m` with `coordinate_frame="world"` and `up_axis="Y"`.
-For a pitched or rolled camera, use the calibrated transform above.
-
-For SMPL or SMPL-X, supply `time_s` and `vertices_m` and pass Meta's initialized
-LOD 1 [MHR conversion tool](https://github.com/facebookresearch/MHR/tree/main/tools/mhr_smpl_conversion).
-Use the converter instance for your SMPL variant and supply its model assets.
-
-```python
-skin = bio.skin_from_smpl(smpl_df, converter=converter, variant="smpl")
-trial = bio.fit_msk(skin)
-```
-
-## Marker and pose mappings
-
-A map translates DataFrame column prefixes to MHR labels. To place an arbitrary
-marker on the MHR mesh, register its face, barycentric coordinates, and
-optional normal offset in metres. The three barycentric weights correspond
-to the vertices of the reference face in order.
-
-```python
-mapping = bio.MarkerMap(
-    names={"PelvisLeft": "LASI", "PelvisRight": "RASI", "LabMarker": "scapula_left"},
-    attachments={"scapula_left": bio.SurfaceAttachment(face=123, barycentric=(0.2, 0.3, 0.5))},
-    time_column="seconds",
-    units="mm",
-)
-skin = bio.skin_fit_markers(marker_df, mapping=mapping)
-```
-
-Use `PoseMap(names={...})` for custom pose labels, with standard targets such
-as `right_hip`, `right_elbow`, or an exact node name on the MHR rig. A proper
-3×3 rotation in `axes` maps input XYZ into the fitting axes. You can also pass
-a JSON file with the same fields and optional `"version": 1`.
-
-## Calibrated 2D fitting
-
-```python
-camera = bio.Camera(intrinsics=K, world_rotation=camera_to_world_R,
-                    world_translation_m=camera_to_world_t)
-trial = bio.fit_msk(rtmw_df, source="rtmw", shape=shape, camera=camera)
-```
-
-`K` is the pinhole calibration in pixels for the undistorted coordinates. The
-rotation and translation map camera XYZ into world axes. Omit both for
-camera-relative kinematics. Monocular reconstruction estimates depth from
-the calibrated shape and pose, so depth and dynamics depend on image quality,
-coverage, and body-scale calibration.
 
 ## Ground and external loads
 

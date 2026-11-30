@@ -35,14 +35,20 @@ including Colab. For backend selection and EGL dependencies, see
 
 ## Fit a trial
 
-Use one row per frame with a strictly increasing `time_s` column. The built-in
-marker layout uses columns such as `LASI_x`, `LASI_y`, and `LASI_z`. Coordinates
-default to metres in a Y-up world frame. A `MarkerMap` or `PoseMap` can rename
-columns and specify axes, units, and the time column.
+Use one row per frame for a single participant, with increasing `time_s`
+timestamps in seconds. This example reads a wide marker CSV with columns
+such as `LASI_x`, `LASI_y`, and `LASI_z`. Set the units and up axis from
+your capture.
 
 ```python
+import pandas as pd
+
+marker_df = pd.read_csv("markers_wide.csv")
+
 trial = bio.fit_msk(
     marker_df,
+    units="mm",
+    up_axis="Z",
     mass_kg=72.0,
     ground="standing",
     loads=[bio.AttachedMass("hand_r", mass_kg=3.0, center_m=(0.0, 0.0, 0.0))],
@@ -57,26 +63,31 @@ waist_cm = trial.get_body_measurements().loc["waist_circumference", "value"]
 ```
 
 
-| Input | Entry point |
-| --- | --- |
-| 3D markers | `bio.skin_fit_markers(df, mapping=...)` |
-| MediaPipe and RTMW3D joints | `bio.skin_fit_pose(df, source="mediapipe")` or `source="rtmw3d"` |
-| RTMW pixels | `bio.skin_fit_pose(df, source="rtmw", shape=..., camera=...)` |
-| SAM 3D Body, InstantHMR, or raw MHR | `bio.skin_fit_shape(df, source="sam3d")`, `"instanthmr"`, or `"mhr"`. Use `skin_fit_pose` to decode native motion. |
-| SMPL or SMPL-X vertices | `bio.skin_from_smpl(df, converter=...)` |
-| Posed MHR skin | `bio.skel_from_skin(skin)` or `bio.fit_msk(skin)` |
-| Fitted MyoFullBody skeleton | `bio.muscles_from_skel(skeleton, mass_kg=..., ground=...)` |
+## Input formats and notebooks
 
-See [inputs and mappings](docs/inputs.md) for full DataFrame schemas, participant
-calibration, and camera placement. The [quickstart notebook](examples/quickstart.ipynb)
-uses a synthetic trial and the public reference model.
+Every DataFrame below begins with `time_s`. Open the notebook to see
+sample rows, build the table, and run the fit.
 
-Runnable scripts fit [MediaPipe](examples/fit_mediapipe.py),
-[RTMW and RTMW3D](examples/fit_rtmw.py),
-[InstantHMR video](examples/fit_instanthmr.py),
-[SAM 3D Body](examples/fit_sam3d_body.py), and
-[Vicon markers](examples/fit_vicon_markers.py). Their input formats are
-documented in the [examples guide](docs/examples.md).
+| Input | Additional DataFrame columns | Jupyter notebook |
+| --- | --- | --- |
+| Vicon 3D markers | `LASI_x`, `LASI_y`, `LASI_z`, and the other markers | [Vicon markers](examples/fit_vicon_markers.ipynb) |
+| MediaPipe Pose | `left_hip_x`, `left_hip_y`, `left_hip_z`, optional `left_hip_visibility`, and the other joints | [MediaPipe Pose](examples/fit_mediapipe.ipynb) |
+| RTMW and RTMW3D | `11_x`, `11_y`, optional `11_score`, and the other joints. Add `11_z` and other Z columns for 3D. | [RTMW and RTMW3D](examples/fit_rtmw.ipynb) |
+| InstantHMR | `shape_params`, `mhr_params`, and `camera_translation_m` for camera placement | [InstantHMR and video](examples/fit_instanthmr.ipynb) |
+| SAM 3D Body | `shape_params` and `mhr_model_params` | [SAM 3D Body](examples/fit_sam3d_body.ipynb) |
+| SMPL or SMPL-X | `vertices_m` | [SMPL and SMPL-X](examples/fit_smpl.ipynb) |
+| Raw MHR | `identity_coeffs` and `model_parameters` | [Raw MHR quickstart](examples/quickstart.ipynb) |
+
+Markers and keypoints use numeric coordinate columns. Native shape and
+pose vectors and SMPL vertices stay together in array-valued cells. See
+the [input guide](docs/inputs.md) for the full schemas, sample rows, units,
+camera placement, and mappings for lab-specific markers or pose models.
+The [notebook guide](docs/examples.md) lists setup and model requirements.
+
+For step-by-step fitting, use `skin_fit_markers()`, `skin_fit_pose()`, or
+`skin_from_smpl()` to create the posed skin. Pass it to `skel_from_skin()`
+to fit the bones, then use `muscles_from_skel()` for dynamics and muscle
+estimates. `fit_msk()` also accepts a posed skin directly.
 
 Pass a measured height and `bio.VolumeConstraint.from_mass(72.0)` to
 `skin_fit_shape` or `fit_msk` to constrain body volume while preserving

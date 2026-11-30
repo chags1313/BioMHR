@@ -20,6 +20,9 @@ trial.scene.plot().show()
 trial.export("results/trial")
 ```
 
+The [InstantHMR notebook](../examples/fit_instanthmr.ipynb) shows both the
+video workflow and the DataFrame layout for existing InstantHMR predictions.
+
 `video2msk` tracks a participant with YOLOX-Nano and InstantHMR and decodes
 the resulting pose and identity through BioMHR’s MHR fit. The default uses a
 participant mass for standing dynamics and muscle recruitment when supplied.
