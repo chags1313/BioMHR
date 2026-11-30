@@ -1,4 +1,4 @@
-"""Benchmark three BioMHR skin fits and their full musculoskeletal workflows."""
+"""Measure full BioMHR processing throughput from three input formats."""
 
 from argparse import ArgumentParser
 import csv
@@ -80,21 +80,21 @@ def reference_inputs(frames):
     )
 
 
-def check_fit(result, frames, full_msk):
+def check_fit(result, frames):
     import numpy as np
 
-    validity = (result.skin.valid, result.skeleton.valid, result.dynamics.valid) if full_msk else (result.valid,)
+    validity = (result.skin.valid, result.skeleton.valid, result.dynamics.valid)
     if any(v.shape != (frames,) or not v.all() for v in validity):
         raise RuntimeError("The pipeline returned invalid samples for the reference motion.")
-    if full_msk and not np.isfinite(result.dynamics.activation).any():
+    if not np.isfinite(result.dynamics.activation).any():
         raise RuntimeError("Full musculoskeletal fitting must run muscle recruitment.")
 
 
-def benchmark(name, function, frames, repeats, synchronize, full_msk):
+def benchmark(name, function, frames, repeats, synchronize):
     print(f"Timing {name} ({frames} frames)", flush=True)
     result = function()
     synchronize()
-    check_fit(result, frames, full_msk)
+    check_fit(result, frames)
     del result
 
     samples = []
@@ -104,15 +104,15 @@ def benchmark(name, function, frames, repeats, synchronize, full_msk):
         result = function()
         synchronize()
         elapsed = perf_counter() - started
-        check_fit(result, frames, full_msk)
+        check_fit(result, frames)
         del result
         samples.append(elapsed)
-    middle = median(samples)
-    print(f"  {middle:.4f} s median, {1000 * middle / frames:.2f} ms/frame", flush=True)
+    throughput = [frames / elapsed for elapsed in samples]
+    middle = median(throughput)
+    print(f"  {middle:.2f} frames/s median", flush=True)
     return {
-        "samples_s": samples, "median_s": middle,
-        "min_s": min(samples), "max_s": max(samples),
-        "median_ms_per_frame": 1000 * middle / frames,
+        "samples_s": samples, "median_s": median(samples),
+        "median_fps": middle, "min_fps": min(throughput), "max_fps": max(throughput),
     }
 
 
@@ -121,8 +121,8 @@ def write_results(path, summary):
     path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     csv_path = path.with_suffix(".csv")
     fields = (
-        "fit", "device", "hardware", "architecture", "frames", "threads",
-        "shape_estimated", "repeats", "median_s", "min_s", "max_s", "median_ms_per_frame",
+        "fit", "device", "cpu", "gpu", "architecture", "frames", "threads",
+        "shape_estimated", "repeats", "median_fps", "min_fps", "max_fps", "median_s",
     )
     with csv_path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
@@ -130,8 +130,8 @@ def write_results(path, summary):
         for name, values in summary["timings"].items():
             writer.writerow({
                 "fit": name,
-                "hardware": summary["gpu"]["name"] if summary["gpu"] else summary["cpu"],
                 **summary, **values,
+                "gpu": summary["gpu"]["name"] if summary["gpu"] else "",
             })
     print(f"Saved {path} and {csv_path}", flush=True)
 
@@ -189,20 +189,13 @@ def main():
 
     timings = {}
     for source, table, options in inputs:
-        if source == "markers":
-            skin_fit = partial(bio.skin_fit_markers, table, shape=shape, **options)
-        else:
-            skin_fit = partial(bio.skin_fit_pose, table, source=source, shape=shape, **options)
-        name = f"skin_{source}"
-        timings[name] = benchmark(name, skin_fit, args.frames, args.repeats, synchronize, False)
-    for source, table, options in inputs:
         full_fit = partial(
             bio.fit_msk, table, source=source, shape=shape, mass_kg=MASS_KG,
             ground="standing", compute="muscles", dynamics_options={"floor_height_m": 0.0},
             **options,
         )
         name = f"full_msk_{source}"
-        timings[name] = benchmark(name, full_fit, args.frames, args.repeats, synchronize, True)
+        timings[name] = benchmark(name, full_fit, args.frames, args.repeats, synchronize)
 
     versions = ("biomhr", "torch", "numpy", "scipy", "pandas", "mujoco", "myo-sim", "osqp")
     summary = {

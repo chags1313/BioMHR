@@ -1,35 +1,30 @@
-# BioMHR fit benchmarks
+# Full BioMHR processing throughput
 
-All six fits use the same synthetic 30-frame motion at 30 Hz with a shared reference shape. The three inputs are metric 3D pose keypoints (12 COCO-style body landmarks), metric 3D markers (the stock 30-marker set), and native MHR parameters. The Python script creates the inputs from the reference rig.
+These benchmarks time `fit_msk(compute="muscles")` from three prepared inputs. Each run fits the skin and rig, calibrates and retargets MyoFullBody, computes clinical angles, and solves inverse dynamics, standing ground reactions, and muscle recruitment. All three inputs come from the same synthetic 30-frame motion at 30 Hz. The pose input uses 12 mapped 3D body keypoints. The marker input uses the stock 30-marker set.
 
-**Skin only** produces the posed MHR surface and rig. **Full MSK** uses `fit_msk(compute="muscles")` to produce that skin fit, calibrate and fit MyoFullBody, and run clinical kinematics, inverse dynamics, standing ground-force estimation, and muscle recruitment. Each full fit calibrates its skeleton. The reference shape is supplied to every fit. Use `--estimate-shape` to include source-specific shape calibration in all six runs.
+Every fit uses the same reference identity. Use `--estimate-shape` to time input-specific shape calibration as part of each fit. Input generation, model downloads, and output export are outside the timed region.
 
-## Measured CPU results
+## Measured CPU throughput
 
-These timings were measured on native x86-64 (Intel Xeon 6975P-C) and ARM64 (Arm Neoverse-N2) Ubuntu 24.04 GitHub-hosted runners. Both used two PyTorch and OpenMP threads, with OpenBLAS limited to one. The entries show median seconds followed by the minimum and maximum of five runs after one warm-up. Input generation, checkpoint downloads, and output export are outside the timed region.
+For each of five runs after one warm-up, divide 30 processed frames by the measured wall time in seconds. Each entry is the median FPS followed by the minimum and maximum. Both Ubuntu 24.04 runners used two PyTorch and OpenMP threads with OpenBLAS limited to one.
 
-| Fit | x86-64 (s) | ARM64 (s) |
+| Full processing input | Intel Xeon 6975P-C x86-64 (fps) | Arm Neoverse-N2 ARM64 (fps) |
 |:---|---:|---:|
-| Skin from 3D pose keypoints | 1.720 [1.695, 1.730] | 2.656 [2.614, 2.677] |
-| Skin from 3D markers | 3.586 [3.571, 3.612] | 5.048 [5.023, 5.083] |
-| Skin from native MHR parameters | 0.203 [0.201, 0.207] | 0.256 [0.256, 0.256] |
-| Full MSK from 3D pose keypoints | 4.858 [4.758, 4.902] | 6.262 [6.141, 6.296] |
-| Full MSK from 3D markers | 6.599 [6.524, 6.680] | 8.718 [8.674, 8.855] |
-| Full MSK from native MHR parameters | 3.230 [3.136, 3.251] | 3.513 [3.389, 3.538] |
+| 3D pose keypoints | 6.25 [6.22, 6.39] | 4.76 [4.69, 4.83] |
+| 3D markers | 4.57 [4.52, 4.63] | 3.37 [3.34, 3.43] |
+| Native MHR parameters | 9.40 [9.32, 9.69] | 8.48 [8.45, 8.72] |
 
-The [recorded workflow run](https://github.com/chags1313/BioMHR/actions/runs/46475120708) includes JSON and CSV artifacts. The [archived raw timings](benchmark_results.json) record the exact measurements and software environment. The timings describe the tested hosts and reference motion.
+The [archived results](benchmark_results.json) contain the hardware, package versions, and individual elapsed times. The [workflow run](https://github.com/chags1313/BioMHR/actions/runs/46499063325) includes the original CSV and JSON artifacts.
 
-## Run the same script in Google Colab
+## Compare CPU and CUDA in Google Colab
 
-Open the [benchmark notebook](https://colab.research.google.com/github/chags1313/BioMHR/blob/main/examples/benchmark_colab.ipynb). From **Runtime → Change runtime type**, choose CPU or an available GPU. Run all cells, then download the output archive. The notebook runs CPU and CUDA separately when CUDA is available. Keep frame count, repeat count, thread count, and the shape setting fixed across runtimes.
+Open the [Colab benchmark notebook](https://colab.research.google.com/github/chags1313/BioMHR/blob/main/examples/benchmark_colab.ipynb). Choose **Runtime → Change runtime type** and select an available NVIDIA GPU. Run all cells to measure CPU and CUDA on the same VM and export the comparison. Both modes use the same inputs and settings. CUDA accelerates the PyTorch MHR stages. MuJoCo and OSQP run on the CPU.
 
-The CUDA mode accelerates PyTorch MHR model operations. MuJoCo inverse dynamics and OSQP optimization run on the host CPU in both modes. A CUDA synchronization brackets each timed call.
-
-To run from a shell after installing `biomhr[fit,msk]`, use the same script.
+On your own system, install `biomhr[fit,msk]` and run the same command on each device.
 
 ```bash
 python scripts/benchmark_components.py --device cpu --frames 30 --repeats 5 --threads 2 --output cpu.json
 python scripts/benchmark_components.py --device cuda --frames 30 --repeats 5 --threads 2 --output cuda.json
 ```
 
-Each run saves a CSV summary and a JSON report with hardware details, software versions, and individual timings. Set `--mhr-model` to reuse a local MHR v1.0.1 checkpoint. [Input formats](inputs.md).
+Each run writes a three-row CSV summary in FPS and a JSON report with the individual timings. Pass `--mhr-model` to use a local MHR v1.0.1 checkpoint.
