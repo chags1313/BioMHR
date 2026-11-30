@@ -1,6 +1,9 @@
-"""Time BioMHR components with a fixed public reference-model sequence."""
+"""Benchmark three BioMHR skin fits and their full musculoskeletal workflows."""
 
 from argparse import ArgumentParser
+import csv
+from functools import partial
+from importlib.metadata import version
 import json
 import os
 from pathlib import Path
@@ -9,19 +12,18 @@ from statistics import median
 import subprocess
 from time import perf_counter
 
-import biomhr as bio
-import numpy as np
-import pandas as pd
 
-
-COCO_NODES = {
-    5: ("left_shoulder", "l_uparm"), 6: ("right_shoulder", "r_uparm"),
-    7: ("left_elbow", "l_lowarm"), 8: ("right_elbow", "r_lowarm"),
-    9: ("left_wrist", "l_wrist"), 10: ("right_wrist", "r_wrist"),
-    11: ("left_hip", "l_upleg"), 12: ("right_hip", "r_upleg"),
-    13: ("left_knee", "l_lowleg"), 14: ("right_knee", "r_lowleg"),
-    15: ("left_ankle", "l_talocrural"), 16: ("right_ankle", "r_talocrural"),
-}
+# The twelve body landmarks from standard COCO-17 numbering.
+COCO_NODES = (
+    ("left_shoulder", "l_uparm"), ("right_shoulder", "r_uparm"),
+    ("left_elbow", "l_lowarm"), ("right_elbow", "r_lowarm"),
+    ("left_wrist", "l_wrist"), ("right_wrist", "r_wrist"),
+    ("left_hip", "l_upleg"), ("right_hip", "r_upleg"),
+    ("left_knee", "l_lowleg"), ("right_knee", "r_lowleg"),
+    ("left_ankle", "l_talocrural"), ("right_ankle", "r_talocrural"),
+)
+RATE_HZ = 30
+MASS_KG = 72.0
 
 
 def cpu_model():
@@ -37,140 +39,184 @@ def cpu_model():
         return platform.processor() or platform.machine()
 
 
-def observations(skin):
-    markers = {}
+def reference_inputs(frames):
+    import biomhr as bio
+    import numpy as np
+    import pandas as pd
+
+    time_s = np.arange(frames) / RATE_HZ
+    controls = np.zeros((frames, 204))
+    # MHR v1.0.1 control 35 is r_uparm_rz, as in the native MHR quickstart.
+    controls[:, 35] = -.65 * np.sin(np.pi * time_s / time_s[-1]) ** 2
+    native = pd.DataFrame({
+        "time_s": time_s,
+        "identity_coeffs": [np.zeros(45)] * frames,
+        "model_parameters": list(controls),
+    })
+    shape = bio.skin_fit_shape(native, source="mhr")
+    lift = -float(shape.vertices_m[:, 1].min())
+    placement = {"coordinate_frame": "world", "world_translation_m": (0.0, lift, 0.0)}
+    skin = bio.skin_fit_pose(native, source="mhr", shape=shape, **placement)
+
+    markers = {"time_s": time_s}
     for i, name in enumerate(skin.marker_names):
         for axis, coordinate in zip("xyz", skin.markers_m[:, i].T, strict=True):
             markers[f"{name}_{axis}"] = coordinate
-    joints_m = skin.state_cm[:, :, :3] * skin.body["scale"] / 100
-    joints_m = joints_m @ skin.world_rotation.transpose(0, 2, 1) + skin.world_translation_m[:, None]
+    joints = skin.state_cm[:, :, :3] * skin.body["scale"] / 100
+    joints = joints @ skin.world_rotation.transpose(0, 2, 1) + skin.world_translation_m[:, None]
     rig_indices = {name: i for i, name in enumerate(skin.rig_names)}
-    pose = {}
-    for index, (_, rig) in COCO_NODES.items():
-        for axis, coordinate in zip("xyz", joints_m[:, rig_indices[rig]].T, strict=True):
+    pose = {"time_s": time_s}
+    for index, (_, rig) in enumerate(COCO_NODES, start=5):
+        for axis, coordinate in zip("xyz", joints[:, rig_indices[rig]].T, strict=True):
             pose[f"{index}_{axis}"] = coordinate
-    return (
-        pd.DataFrame({"time_s":skin.time_s, **markers}),
-        pd.DataFrame({"time_s":skin.time_s, **pose}),
+    mapping = bio.PoseMap(
+        names={str(i): name for i, (name, _) in enumerate(COCO_NODES, start=5)},
+        units="m", coordinate_frame="world",
+    )
+    return shape, (
+        ("pose", pd.DataFrame(pose), {"mapping": mapping}),
+        ("markers", pd.DataFrame(markers), {"units": "m", "coordinate_frame": "world"}),
+        ("mhr", native, placement),
     )
 
 
-def measure(function, rows, name, items, repeats):
+def check_fit(result, frames, full_msk):
+    import numpy as np
+
+    validity = (result.skin.valid, result.skeleton.valid, result.dynamics.valid) if full_msk else (result.valid,)
+    if any(v.shape != (frames,) or not v.all() for v in validity):
+        raise RuntimeError("The pipeline returned invalid samples for the reference motion.")
+    if full_msk and not np.isfinite(result.dynamics.activation).any():
+        raise RuntimeError("Full musculoskeletal fitting must run muscle recruitment.")
+
+
+def benchmark(name, function, frames, repeats, synchronize, full_msk):
+    print(f"Timing {name} ({frames} frames)", flush=True)
     result = function()
+    synchronize()
+    check_fit(result, frames, full_msk)
+    del result
+
     samples = []
     for _ in range(repeats):
-        start = perf_counter()
+        synchronize()
+        started = perf_counter()
         result = function()
-        samples.append(perf_counter() - start)
-    rows[name] = {"items": items, "median_s": median(samples), "samples_s": samples}
-    print(f"{name}: {median(samples):.4f} s (median, {items} inputs)", flush=True)
-    return result
+        synchronize()
+        elapsed = perf_counter() - started
+        check_fit(result, frames, full_msk)
+        del result
+        samples.append(elapsed)
+    middle = median(samples)
+    print(f"  {middle:.4f} s median, {1000 * middle / frames:.2f} ms/frame", flush=True)
+    return {
+        "samples_s": samples, "median_s": middle,
+        "min_s": min(samples), "max_s": max(samples),
+        "median_ms_per_frame": 1000 * middle / frames,
+    }
+
+
+def write_results(path, summary):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    csv_path = path.with_suffix(".csv")
+    fields = (
+        "fit", "device", "hardware", "architecture", "frames", "threads",
+        "shape_estimated", "repeats", "median_s", "min_s", "max_s", "median_ms_per_frame",
+    )
+    with csv_path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for name, values in summary["timings"].items():
+            writer.writerow({
+                "fit": name,
+                "hardware": summary["gpu"]["name"] if summary["gpu"] else summary["cpu"],
+                **summary, **values,
+            })
+    print(f"Saved {path} and {csv_path}", flush=True)
 
 
 def main():
-    from importlib.metadata import version
-
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--mhr-model", type=Path)
-    parser.add_argument("--models-dir", type=Path, help="Local video model bundle for --video")
-    parser.add_argument("--output", type=Path, default=Path("benchmark.json"))
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--frames", type=int, default=30)
     parser.add_argument("--repeats", type=int, default=5)
-    parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--video", action="store_true", help="Time video inference components")
+    parser.add_argument("--threads", type=int, default=2, help="PyTorch and OpenMP CPU threads")
+    parser.add_argument("--estimate-shape", action="store_true", help="Fit the body shape inside each timed call")
+    parser.add_argument("--mhr-model", type=Path, help="Local MHR v1.0.1 checkpoint")
+    parser.add_argument("--output", type=Path, default=Path("biomhr_benchmark.json"))
     args = parser.parse_args()
     if args.frames < 12 or args.repeats < 1 or args.threads < 1:
         parser.error("Choose at least 12 frames and positive repeats and threads.")
+    if args.output.suffix != ".json":
+        parser.error("--output must be a .json path. A CSV is written beside it.")
 
-    bio.configure(threads=args.threads, device="cpu")
+    os.environ["OMP_NUM_THREADS"] = str(args.threads)
+    os.environ["MKL_NUM_THREADS"] = str(args.threads)
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    os.environ["NUMEXPR_NUM_THREADS"] = str(args.threads)
+
+    import biomhr as bio
+    import torch
+
+    cuda_available = torch.cuda.is_available()
+    device = ("cuda" if cuda_available else "cpu") if args.device == "auto" else args.device
+    if device == "cuda" and not cuda_available:
+        parser.error("CUDA is unavailable. Select a GPU runtime or run with --device cpu.")
+    gpu = None
+    if device == "cuda":
+        props = torch.cuda.get_device_properties(0)
+        gpu = {
+            "name": props.name,
+            "compute_capability": f"{props.major}.{props.minor}",
+            "memory_bytes": props.total_memory,
+            "torch_cuda_version": torch.version.cuda,
+        }
+
+    def synchronize():
+        if gpu is not None:
+            torch.cuda.synchronize()
+
     if args.mhr_model is None:
         bio.download_mhr()
     else:
         bio.configure(model_path=args.mhr_model)
-    models = (args.models_dir or bio.download_video_models()) if args.video else None
-    rows = {}
+    bio.configure(device="cpu", threads=args.threads)
+    shape, inputs = reference_inputs(args.frames)
+    if args.estimate_shape:
+        shape = None
+    bio.configure(device=device)
 
-    def time(function, name, items):
-        return measure(function, rows, name, items, args.repeats)
+    timings = {}
+    for source, table, options in inputs:
+        if source == "markers":
+            skin_fit = partial(bio.skin_fit_markers, table, shape=shape, **options)
+        else:
+            skin_fit = partial(bio.skin_fit_pose, table, source=source, shape=shape, **options)
+        name = f"skin_{source}"
+        timings[name] = benchmark(name, skin_fit, args.frames, args.repeats, synchronize, False)
+    for source, table, options in inputs:
+        full_fit = partial(
+            bio.fit_msk, table, source=source, shape=shape, mass_kg=MASS_KG,
+            ground="standing", compute="muscles", dynamics_options={"floor_height_m": 0.0},
+            **options,
+        )
+        name = f"full_msk_{source}"
+        timings[name] = benchmark(name, full_fit, args.frames, args.repeats, synchronize, True)
 
-    time_s = np.arange(args.frames) / 30
-    controls = np.zeros((len(time_s), 204))
-    controls[:, 35] = -.65 * np.sin(np.pi * time_s / time_s[-1]) ** 2
-    native = pd.DataFrame({
-        "time_s": time_s, "identity_coeffs": [np.zeros(45)] * len(time_s),
-        "model_parameters": list(controls),
-    })
-    started = perf_counter()
-    shape = bio.skin_fit_shape(native, source="mhr")
-    first_shape_s = perf_counter() - started
-    shape = time(lambda: bio.skin_fit_shape(native, source="mhr"), "mhr_shape", 1)
-    lift = -float(shape.vertices_m[:, 1].min())
-    skin = time(lambda: bio.skin_fit_pose(
-        native, source="mhr", shape=shape, coordinate_frame="world", world_translation_m=(0., lift, 0.),
-    ), "mhr_motion_decode", len(native))
-    marker_df, pose_df = observations(skin)
-    pose_map = bio.PoseMap(
-        names={str(index): name for index, (name, _) in COCO_NODES.items()},
-        units="m", coordinate_frame="world",
-    )
-    marker_shape = time(lambda: bio.skin_fit_shape(marker_df), "marker_shape_calibration", 1)
-    marker_fit = time(lambda: bio.skin_fit_markers(marker_df, shape=marker_shape),
-                      "marker_motion_fit", len(native))
-    pose_fit = time(lambda: bio.skin_fit_pose(pose_df, source="pose", mapping=pose_map, shape=shape),
-                    "coco_pose_motion_fit", len(native))
-    assert marker_fit.valid.all() and pose_fit.valid.all()
-    skeleton = time(lambda: bio.skel_from_skin(skin, mass_kg=72.), "myofullbody_calibrate_and_fit", len(native))
-    skeleton_reused = time(lambda: bio.skel_from_skin(skin, calibration=skeleton.calibration),
-                           "myofullbody_fit_reused_calibration", len(native))
-    angles = time(skeleton_reused.angles, "clinical_angles", len(native))
-    dynamics = time(lambda: bio.muscles_from_skel(skeleton_reused, ground="standing", recruitment=False),
-                    "dynamics_and_ground_forces", len(native))
-    recruited = time(lambda: bio.muscles_from_skel(skeleton_reused, ground="standing", recruitment=True),
-                     "dynamics_ground_and_recruitment", len(native))
-    assert dynamics.valid.all() and recruited.valid.all()
-    trial = bio.MSKTrial(skeleton_reused._skin, skeleton_reused, angles, recruited)
-    png = time(lambda: trial.render_image(
-        frame=len(native)//2, size=480, layers=("skin", "bones", "muscles"),
-    ), "render_480_pixel_frame", 1)
-    assert png.data.startswith(b"\x89PNG\r\n\x1a\n")
-
-    if args.video:
-        from io import BytesIO
-        import onnxruntime
-        from PIL import Image
-        from biomhr._instant import InstantPose, PersonDetector
-        from biomhr._scene import estimate_scene_depth
-
-        onnxruntime.disable_telemetry_events()
-        reference_png = trial.render_image(frame=0, size=480, layers=("skin",),
-                                           show_grf=False, show_floor=False,
-                                           background_color="#EDF1F4", skin_opacity=1.)
-        rgb = np.array(Image.open(BytesIO(reference_png.data)).convert("RGB"))
-        detector = PersonDetector(models/"yolox_nano.onnx", "cpu", .25)
-        network = InstantPose(models/"instanthmr-medium-commercial.onnx","cpu")
-        # The synthetic render supplies a fixed person crop for pose inference.
-        box = np.array([90.,40.,390.,444.])
-        focal = network.focal_px(*rgb.shape[:2])
-        time(lambda: detector(rgb), "video_person_detection_one_image", 1)
-        prediction = time(lambda: network.predict(rgb, box, focal), "video_instanthmr_one_image", 1)
-        assert all(np.isfinite(value).all() for value in prediction)
-        depth = time(lambda: estimate_scene_depth([rgb] * 7, models/"depth", "cpu"),
-                     "video_metric_depth_seven_images", 7)
-        assert depth.shape == (7,*rgb.shape[:2]) and np.isfinite(depth).all()
-
-    package_names = ["biomhr","torch","numpy","scipy","mujoco","myo-sim","osqp"]
-    if args.video:
-        package_names += ["onnxruntime","transformers","torchvision","opencv-python-headless"]
-    result = {
-        "system": platform.platform(), "architecture": platform.machine(), "cpu": cpu_model(),
-        "visible_cpus": len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
-        "python": platform.python_version(), "threads": args.threads, "frames": args.frames,
-        "clock_hz": 30, "warmup": 1, "repeats": args.repeats, "first_mhr_shape_call_s": first_shape_s,
-        "versions": {package:version(package) for package in package_names}, "timings": rows,
+    versions = ("biomhr", "torch", "numpy", "scipy", "pandas", "mujoco", "myo-sim", "osqp")
+    summary = {
+        "device": device, "gpu": gpu, "cpu": cpu_model(), "architecture": platform.machine(),
+        "system": platform.platform(), "visible_cpus": (
+            len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+        ),
+        "python": platform.python_version(), "threads": args.threads,
+        "frames": args.frames, "sample_rate_hz": RATE_HZ, "warmups": 1, "repeats": args.repeats,
+        "shape_estimated": args.estimate_shape, "shape_source": "MHR v1.0.1 reference",
+        "versions": {package: version(package) for package in versions}, "timings": timings,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print("BIOMHR_BENCHMARK " + json.dumps(result,separators=(",", ":")), flush=True)
+    write_results(args.output, summary)
+    print("BIOMHR_BENCHMARK " + json.dumps(summary, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":
