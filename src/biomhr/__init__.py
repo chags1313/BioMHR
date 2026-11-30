@@ -11,7 +11,7 @@ from .skin import constrain_body_volume, skin_fit_markers, skin_fit_pose, skin_f
 from .volume import VolumeConstraint
 from .video import VideoOptions, download_video_models, video2msk
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 __all__ = [
     "AppliedWrench",

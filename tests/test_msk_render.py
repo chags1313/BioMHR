@@ -1,3 +1,9 @@
+import ctypes.util
+import os
+import subprocess
+import sys
+import textwrap
+
 import numpy as np
 import pytest
 
@@ -59,3 +65,39 @@ def test_renderer_keeps_ribs_without_the_embedded_emblem():
     assert len(replacement.userface) == 5442 * 3
     np.testing.assert_allclose(replacement.scale, spec.mesh(initial).scale)
     spec.compile()
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or ctypes.util.find_library("EGL") is None,
+    reason="Requires headless Linux with EGL libraries",
+)
+def test_headless_render_with_mujoco_already_imported():
+    env = os.environ.copy()
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "MUJOCO_GL", "PYOPENGL_PLATFORM"):
+        env.pop(name, None)
+    script = textwrap.dedent(
+        '''
+        import importlib
+        import mujoco as mj
+        from biomhr._offscreen import offscreen_viewer
+
+        renderer_module = importlib.import_module(mj.Renderer.__module__)
+        original_context = renderer_module.gl_context.GLContext
+        assert "glfw" in original_context.__module__
+        model = mj.MjModel.from_xml_string(
+            '<mujoco><worldbody><geom type="sphere" size=".22" rgba="1 0 0 1"/>'
+            '</worldbody></mujoco>'
+        )
+        data = mj.MjData(model)
+        mj.mj_forward(model, data)
+        camera = mj.MjvCamera()
+        mj.mjv_defaultFreeCamera(model, camera)
+        with offscreen_viewer(mj, model, width=96, height=72, max_geom=16) as viewer:
+            viewer.update_scene(data, camera=camera, scene_option=mj.MjvOption())
+            pixels = viewer.render()
+            assert pixels.shape == (72, 96, 3)
+            assert pixels[..., 0].max() > 150
+        assert renderer_module.gl_context.GLContext is original_context
+        '''
+    )
+    subprocess.run([sys.executable, "-c", script], env=env, check=True, timeout=30)

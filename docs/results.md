@@ -126,6 +126,27 @@ section. Agreement with clinical tape measurements has yet to be established.
 and `trial.render_video()` display inline in Jupyter or Colab. Set `save=True`
 and pass a PNG or MP4 filename to save them.
 
+### Headless rendering
+
+BioMHR selects EGL for PNG and MP4 rendering on Linux without X11 or Wayland.
+The context is created at render time, including when fitting has already
+imported MuJoCo. An explicit `MUJOCO_GL=egl` or `MUJOCO_GL=osmesa` selects
+the corresponding headless backend on Linux.
+
+If EGL initialization reports missing libraries on Debian or Ubuntu,
+install the EGL loader and Mesa drivers. [MuJoCo rendering setup](https://mujoco.readthedocs.io/en/latest/programming/rendering.html#using-opengl).
+
+```bash
+apt-get install libegl1 libegl-mesa0 libgl1-mesa-dri
+```
+
+In a notebook that already loaded an older BioMHR version or an incompatible
+OpenGL backend, save the fitted trial with `trial.save("fitted_trial")`.
+Then use `bio.load_trial("fitted_trial", restore_model=True)` in a fresh Python
+process with the updated package. This restores the fit for rendering.
+
+### Camera and style
+
 | View | Camera position |
 | --- | --- |
 | `camera` (default) | Capture camera. Uses camera placement when supplied and the native viewing direction for camera-relative MHR. |

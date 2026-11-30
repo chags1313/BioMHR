@@ -19,8 +19,9 @@ bio.download_mhr()
 # bio.configure(model_path="assets/mhr_model.pt")
 ```
 
-For Linux headless PNG and MP4 rendering, set `MUJOCO_GL=egl` before the
-first import of MuJoCo. See [MuJoCo rendering setup](https://mujoco.readthedocs.io/en/stable/python.html#rendering).
+PNG and MP4 rendering use EGL automatically on Linux without a display,
+including Colab. For backend selection and EGL dependencies, see
+[headless rendering](docs/results.md#headless-rendering).
 
 ## Fit a trial
 

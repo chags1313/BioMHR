@@ -20,6 +20,7 @@ from ._msk_paths import (
     tendon_sites,
 )
 from .msk import MSKAnalysis, _mujoco
+from ._offscreen import offscreen_viewer
 from ._render_scene import (
     camera_angles,
     floor_bounds,
@@ -437,7 +438,7 @@ def render(
         temporary = Path(temp.name)
     encoder = None
     try:
-        with mj.Renderer(model, height=height, width=width, max_geom=9000) as viewer:
+        with offscreen_viewer(mj, model, height=height, width=width, max_geom=9000) as viewer:
             if movie:
                 encoder = _video(temporary, width, height, fps)
                 background = (
