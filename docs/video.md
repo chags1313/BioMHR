@@ -27,6 +27,8 @@ Choose `compute="kinematics"` for motion only. Use `ground=` to provide
 measured wrenches or `dynamics_options` to supply known contacts or a floor height.
 An attached load is passed separately from participant mass.
 
+## Scene and floor estimation
+
 The default samples seven frames across the clip with a reproducible seed. An
 indoor metric Depth Anything V2 Small model predicts depth. The reconstruction
 masks detected people, combines consistent background depths, and fits major
@@ -36,6 +38,12 @@ The chosen scene floor is at Y = 0. Use a fixed camera and include several
 seconds with visible planted feet. Set `scene_frames=0` for sole-based placement
 alone and provide `focal_length_px` for a calibrated focal length at source
 resolution. The reconstruction describes the surfaces visible to the camera.
+
+![Side view of depth plane points above the fitted sole contacts and a render of the squat with two ground force arrows](figures/floor-placement.webp)
+
+In this squat, the depth planes disagreed with the sole heights, so BioMHR
+placed the model using a level camera and the recurring sole contacts. The
+teal arrows show estimated ground reaction forces at the centres of pressure.
 
 Inspect `trial.scene.quality` for floor source, candidate scores and depth
 scale. `trial.scene.plot()` shows the colored cloud and contact observations.

@@ -88,6 +88,15 @@ torso and pelvis origins can help identify changes in whole-body motion.
 Changes in estimated recruitment can reflect changes in motion and load.
 These changes alone cannot identify physiological fatigue or co-contraction.
 
+### Squat example
+
+![Bilateral knee flexion, combined vertical ground reaction force, and a heatmap of six right-leg muscle activations across a squat](figures/squat-outputs.webp)
+
+These estimates come from a squat video fitted to the public MHR reference
+shape at 1.72 m with a 72 kg example mass. The force trace sums both feet's
+vertical forces and divides by the example body weight. Heatmap colours span
+the activation range from 0 to 1.
+
 ## Anthropometry
 
 `shape.get_body_measurements()`, `skin.get_body_measurements()`, and
@@ -95,6 +104,11 @@ These changes alone cannot identify physiological fatigue or co-contraction.
 a posed skin or trial for a frame-specific measurement. The table includes
 height, waist, hip, and chest circumference, waist-to-hip ratio, and bilateral
 upper-arm, forearm, thigh, and shank lengths and girths.
+
+![Neutral reference body with chest, waist, and hip sections, their perimeters, and the enclosed body volume](figures/body-measurements.webp)
+
+Each coloured outline traces a closed mesh section. The circumferences use
+those three perimeters, and the body volume uses the entire closed surface.
 
 `body_volume` in the table is the enclosed triangular skin mesh volume in
 litres. `get_body_volume(units="m3")` returns cubic metres. The neutral mesh

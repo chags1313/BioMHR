@@ -2,6 +2,14 @@
 
 BioMHR is a skin to musculoskeletal modeling framework designed to be a computationally efficient method to extract biomechanical and anthropromorphic outcomes across a range of different input methods. BioMHR is built from the Momentum Human Rig (HMR), which provides the human parametric mesh representation, and MuJoCo MyoFullBody, which provides the articulated muscoloskeletal model representation. BioMHR currently accepts different human mesh recovery inputs, such as SAM 3d Body, InstantHMR, and SMPL varients. It accepts human pose estimation inputs such as Mediapipe and RTMW. Furthermore, it accpets marker-based motion capture inputs such as the Vicon Full-Body Gait markerset. Outputs include joint angles, joint angle velocities, joint accelerations, joint velocities, joint moments, muscle activations and more.  
 
+![One squat frame shown as MHR rig joints, a skin mesh, MyoFullBody bones, and muscle paths coloured by estimated activation](docs/figures/fit-stages.webp)
+
+The four views show the same frame from a video-derived squat fitted to the
+public MHR reference body. See the examples for
+[floor placement](docs/video.md#scene-and-floor-estimation),
+[motion and muscle outputs](docs/results.md#squat-example), and
+[body measurements](docs/results.md#anthropometry).
+
 ## Install
 
 Requires Python 3.11 or later. Install from GitHub with the fitting, dynamics, and
