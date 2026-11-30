@@ -33,7 +33,7 @@ PNG and MP4 rendering use EGL automatically on Linux without a display,
 including Colab. For backend selection and EGL dependencies, see
 [headless rendering](docs/results.md#headless-rendering).
 
-See the [component benchmarks](docs/benchmarks.md) for timings on x86-64
+See the [fit benchmarks](docs/benchmarks.md) for timings on x86-64
 and ARM64 and instructions to reproduce them.
 
 ## Fit a trial
