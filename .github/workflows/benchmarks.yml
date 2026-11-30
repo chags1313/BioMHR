@@ -42,7 +42,7 @@ jobs:
           python -m pip install '.[video,msk,viz]' 'numpy==2.3.5' 'mujoco==3.17.0' 'osqp==1.1.3' 'onnxruntime==1.32.0' 'transformers==5.24.1'
       - name: Time public reference sequence
         run: python scripts/benchmark_components.py --video --frames 30 --repeats 5 --threads 2 --output benchmark.json
-      - uses: actions/upload-artifact@b7c566a772e6b6fb58ed0dc250532a479d7789f
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: benchmark-${{ matrix.runner }}
           path: benchmark.json
