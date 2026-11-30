@@ -1,8 +1,8 @@
 # BioMHR
 
-BioMHR is a Python package for efficient musculoskeletal modeling from video, pose estimates, and marker-based motion capture. It uses the Momentum Human Rig (MHR) to represent the body surface and fits a MuJoCo MyoFullBody musculoskeletal model directly to the posed skin mesh. Supported inputs include SAM 3D Body and InstantHMR predictions, SMPL and SMPL-X meshes, MediaPipe and RTMW keypoints, and Vicon Full-Body Gait marker trajectories.
+BioMHR is a Python package for musculoskeletal modeling from fixed-camera video, mapped 2D or 3D keypoints, 3D markers, and parametric body models. It uses the Momentum Human Rig (MHR) to represent the body surface and fits a MuJoCo MyoFullBody model directly to the posed skin and rig. It accepts COCO-style keypoints, lab-specific marker sets, compatible native MHR parameters, and SMPL or SMPL-X vertices through a converter. Built-in adapters cover exports from SAM 3D Body, InstantHMR, MediaPipe, RTMW, and Vicon Full-Body Gait.
 
-BioMHR estimates clinical joint angles, angular velocities and accelerations, net joint moments, ground reaction forces, muscle activations, and tendon forces. It also derives anthropometric measurements from the fitted skin, including waist and hip circumferences, segment lengths, and whole-body volume. 
+BioMHR estimates clinical joint angles, angular velocities and accelerations, net joint moments, ground reaction forces, muscle activations, and tendon forces. It also derives anthropometric measurements from the fitted skin, including waist and hip circumferences, segment lengths, and whole-body volume.
 
 ![One squat frame shown as MHR rig joints, a skin mesh, MyoFullBody bones, and muscle paths coloured by estimated activation](docs/figures/fit-stages.webp)
 
@@ -33,6 +33,9 @@ PNG and MP4 rendering use EGL automatically on Linux without a display,
 including Colab. For backend selection and EGL dependencies, see
 [headless rendering](docs/results.md#headless-rendering).
 
+See the [component benchmarks](docs/benchmarks.md) for timings on x86-64
+and ARM64 and instructions to reproduce them.
+
 ## Fit a trial
 
 Use one row per frame for a single participant, with increasing `time_s`
@@ -62,21 +65,25 @@ tendon_forces = trial.get_tendon_forces()
 waist_cm = trial.get_body_measurements().loc["waist_circumference", "value"]
 ```
 
-
 ## Input formats and notebooks
 
 Every DataFrame below begins with `time_s`. Open the notebook to see
 sample rows, build the table, and run the fit.
 
+Use `PoseMap` for other keypoint layouts and `MarkerMap` for other marker
+sets. Predictors with the MHR v1.0.1 identity and rig parameter layout can
+use `source="mhr"`. [COCO-style mapping](docs/inputs.md#coco-style-keypoints)
+and [native MHR format](docs/inputs.md#native-mesh-parameters).
+
 | Input | Additional DataFrame columns | Jupyter notebook |
 | --- | --- | --- |
-| Vicon 3D markers | `LASI_x`, `LASI_y`, `LASI_z`, and the other markers | [Vicon markers](examples/fit_vicon_markers.ipynb) |
-| MediaPipe Pose | `left_hip_x`, `left_hip_y`, `left_hip_z`, optional `left_hip_visibility`, and the other joints | [MediaPipe Pose](examples/fit_mediapipe.ipynb) |
-| RTMW and RTMW3D | `11_x`, `11_y`, optional `11_score`, and the other joints. Add `11_z` and other Z columns for 3D. | [RTMW and RTMW3D](examples/fit_rtmw.ipynb) |
-| InstantHMR | `shape_params`, `mhr_params`, and `camera_translation_m` for camera placement | [InstantHMR and video](examples/fit_instanthmr.ipynb) |
-| SAM 3D Body | `shape_params` and `mhr_model_params` | [SAM 3D Body](examples/fit_sam3d_body.ipynb) |
+| Mapped 3D markers | `LASI_x`, `LASI_y`, `LASI_z`, and the other markers | [Vicon markers](examples/fit_vicon_markers.ipynb) |
+| 3D pose landmarks | `left_hip_x`, `left_hip_y`, `left_hip_z`, optional `left_hip_visibility`, and the other joints | [MediaPipe Pose](examples/fit_mediapipe.ipynb) |
+| 2D or 3D body keypoints | `11_x`, `11_y`, optional `11_score`, and the other joints. Add `11_z` and other Z columns for 3D. | [RTMW and RTMW3D](examples/fit_rtmw.ipynb) |
+| Native MHR parameters (InstantHMR export) | `shape_params`, `mhr_params`, and `camera_translation_m` for camera placement | [InstantHMR and video](examples/fit_instanthmr.ipynb) |
+| Native MHR parameters (SAM 3D Body export) | `shape_params` and `mhr_model_params` | [SAM 3D Body](examples/fit_sam3d_body.ipynb) |
 | SMPL or SMPL-X | `vertices_m` | [SMPL and SMPL-X](examples/fit_smpl.ipynb) |
-| Raw MHR | `identity_coeffs` and `model_parameters` | [Raw MHR quickstart](examples/quickstart.ipynb) |
+| Native MHR parameters (canonical columns) | `identity_coeffs` and `model_parameters` | [Raw MHR quickstart](examples/quickstart.ipynb) |
 
 Markers and keypoints use numeric coordinate columns. Native shape and
 pose vectors and SMPL vertices stay together in array-valued cells. See

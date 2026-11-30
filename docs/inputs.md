@@ -4,13 +4,18 @@ Pick the row in this table that matches the data you already have. The
 [example notebooks](examples.md) build these tables and display their columns
 before fitting.
 
+Compatibility follows the representation and coordinate conventions of the
+data. `PoseMap` and `MarkerMap` connect external point labels to the model.
+The native MHR adapter consumes identity and rig vectors in the MHR v1.0.1
+layout. The named sources below provide shortcuts for common exports.
+
 | Data you have | BioMHR entry point | Columns |
 | --- | --- | --- |
 | Vicon or other 3D markers | `fit_msk(df, source="markers")` | `time_s`, `LASI_x`, `LASI_y`, `LASI_z`, and one XYZ triplet per marker |
 | MediaPipe Pose world landmarks | `fit_msk(df, source="mediapipe")` | `time_s`, `left_hip_x`, `left_hip_y`, `left_hip_z`, and one XYZ triplet per joint |
 | RTMW 2D keypoints | `fit_msk(df, source="rtmw", camera=..., shape=...)` | `time_s`, `11_x`, `11_y`, and one XY pixel pair per joint |
 | RTMW3D keypoints | `fit_msk(df, source="rtmw3d", units=...)` | `time_s`, `11_x`, `11_y`, `11_z`, and one XYZ triplet per joint |
-| Other 2D or 3D keypoints | `fit_msk(df, source="pose", mapping=...)` | `time_s` and one XY or XYZ group per mapped joint |
+| COCO-style or custom 2D or 3D keypoints | `fit_msk(df, source="pose", mapping=...)` | `time_s` and one XY or XYZ group per mapped joint |
 | SAM 3D Body | `fit_msk(df, source="sam3d")` | `time_s`, `shape_params`, `mhr_model_params` |
 | InstantHMR predictions | `fit_msk(df, source="instanthmr")` | `time_s`, `shape_params`, `mhr_params`. Add `camera_translation_m` for camera placement. |
 | Raw MHR | `fit_msk(df, source="mhr")` | `time_s`, `identity_coeffs`, `model_parameters` |
@@ -133,6 +138,12 @@ these columns. [RTMW notebook](../examples/fit_rtmw.ipynb).
 
 Native predictions use array-valued cells. Each value is a one-dimensional
 numeric array or list for one frame. Keep the full vector in a single cell.
+
+Use `source="mhr"` for any predictor that exports the same identity and
+ordered rig parameters as the MHR v1.0.1 checkpoint. Rename the columns to
+`identity_coeffs` and `model_parameters` as needed. The rig vector includes
+the model's pose and scale controls. For ground-referenced dynamics, apply
+the appropriate world placement and units for the original predictor.
 
 | Source | Identity vector, shape `(45,)` | Native rig vector, shape `(204,)` | Placement |
 | --- | --- | --- | --- |
@@ -279,6 +290,32 @@ trial = bio.fit_msk(pose_df, source="pose", mapping=pose_mapping)
 Pose targets can also name exact MHR rig nodes. A proper 3×3 rotation in
 `axes` maps input XYZ into the fitting axes. A mapping can be stored as
 JSON with the same fields and optional `"version": 1`.
+
+### COCO-style keypoints
+
+For a COCO 17-keypoint export, map joints 5 through 16 to the shoulders,
+elbows, wrists, hips, knees, and ankles. This omits facial landmarks from
+the body fit. With undistorted pixels, use columns such as `5_x`, `5_y`,
+and optional `5_score`, alongside `time_s`. Pass the calibrated camera
+and a fitted shape or a standing height.
+
+```python
+labels = (
+    "left_shoulder", "right_shoulder", "left_elbow", "right_elbow",
+    "left_wrist", "right_wrist", "left_hip", "right_hip",
+    "left_knee", "right_knee", "left_ankle", "right_ankle",
+)
+mapping = bio.PoseMap(
+    names={str(index): label for index, label in enumerate(labels, start=5)},
+    units="px",
+    coordinate_frame="camera",
+)
+trial = bio.fit_msk(coco_df, source="pose", mapping=mapping, camera=camera, shape=shape)
+```
+
+For XYZ exports, add each joint's Z column and set `units` and
+`coordinate_frame` to describe the supplied 3D positions. Apply the
+indices defined in your estimator's schema when it uses another order.
 
 ## Coordinate frames
 
